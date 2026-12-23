@@ -1,0 +1,27 @@
+# Compiled Bridge binaries
+bin/
+*.exe
+*.pdb
+
+# Python caches & virtualenvs
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Runtime state, session tokens, captures & temporary TTS audio
+.local-state/
+session.json
+captures/
+tts/
+*.wav
+*.mp3
+*.png
+*.log
+*.tmp
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

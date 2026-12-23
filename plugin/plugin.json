@@ -1,0 +1,11 @@
+{
+  "name": "codex-skydive-controller",
+  "displayName": "Codex Skydive Controller",
+  "version": "1.0.0",
+  "description": "Whitelisted local UIA Bridge + offline SAPI/virtual-mic voice driver + MCP Server + Skill for controlling OpenAI Codex Skydive on Windows.",
+  "suggestedPrompts": [
+    "Check Codex Skydive and local Bridge status",
+    "Send a text command to Codex Skydive to perform a desktop task",
+    "Toggle Codex Skydive native microphone or speak a command via TTS virtual mic"
+  ]
+}

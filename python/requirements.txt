@@ -1,0 +1,5 @@
+sounddevice>=0.4.6
+numpy>=1.24.0
+Pillow>=10.0.0
+# Optional (offline Windows SAPI is used by default with zero network dependency):
+# edge-tts>=6.1.0
