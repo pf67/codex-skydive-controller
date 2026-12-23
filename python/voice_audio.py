@@ -316,16 +316,39 @@ def speak_to_skydive(
     tts_engine: str = "auto",
     audio_mode: str = "auto",
     output_device: Optional[str] = None,
-    stop_mic_after: bool = False,
+    stop_mic_after: bool = True,
+    allow_realtime_quota: bool = False,
     wait_sec: float = 0.0,
     audio_inventory: Optional[Dict[str, Any]] = None,
     synth_fn=synthesize_tts_to_wav,
     prep_file_fn=prepare_audio_file_to_wav,
     play_fn=play_wav_to_device,
 ) -> Dict[str, Any]:
-    """End-to-end TTS/audio -> Skydive native microphone input pipeline."""
+    """End-to-end TTS/audio -> Skydive native microphone input pipeline.
+
+    Quota guardrail: Skydive's native mic ("Speak to Skydive, Share your screen") opens
+    an OpenAI Realtime Voice + Live Screen Sharing session that burns Codex weekly quota.
+    Therefore `allow_realtime_quota=True` is required, `stop_mic_after` defaults to True,
+    and mic shutdown is enforced in a `finally` block so Skydive is never left Listening.
+    """
     if not text and not audio_file:
         return {"ok": False, "error": "Either 'text' or 'audio_file' must be provided."}
+
+    if not allow_realtime_quota:
+        return {
+            "ok": False,
+            "quotaGuardBlocked": True,
+            "error": (
+                "Blocked by quota guardrail: Skydive's native microphone opens an OpenAI Realtime "
+                "Voice + Live Screen Sharing session that continuously burns Codex Weekly Limit. "
+                "Use `send-text` (or 0-quota local STT `listen-send`) instead, or pass "
+                "--allow-realtime-quota / allow_realtime_quota=true if you explicitly want Realtime Voice."
+            ),
+            "recommendedAlternatives": [
+                "If you already have text: use `send-text` / `skydive_send_text` (fast, exact, no Listening burn).",
+                "If speaking via mic or audio file: use `listen-send` / `skydive_listen_and_send` (0-quota local STT -> send-text).",
+            ],
+        }
 
     inv = audio_inventory if audio_inventory is not None else list_audio_devices()
     mode = (audio_mode or "auto").strip().lower()
@@ -388,7 +411,7 @@ def speak_to_skydive(
             wav_path, raw_dur = synth_res
             used_engine = eff_eng
 
-    # 2. Start Skydive voice input via Bridge
+    # 2. Start Skydive voice input via Bridge, always stopping mic in finally if stop_mic_after=True
     voice_start = client.voice_control("start")
     if not voice_start.get("ok"):
         return {
@@ -397,17 +420,21 @@ def speak_to_skydive(
             "voiceStart": voice_start,
         }
 
-    # Allow Skydive StartingVoice -> listening transition
-    time.sleep(0.45)
-
-    # 3. Play synthesized audio
-    playback = play_fn(wav_path, selected_index)
-
-    # 4. Optionally close mic or wait for task completion
+    playback = None
     voice_stop = None
-    if stop_mic_after:
-        time.sleep(0.25)
-        voice_stop = client.voice_control("stop")
+    try:
+        # Allow Skydive StartingVoice -> listening transition
+        time.sleep(0.45)
+        # 3. Play synthesized audio
+        playback = play_fn(wav_path, selected_index)
+    finally:
+        # 4. Always close Skydive's Realtime Listening session by default to prevent weekly-quota drain
+        if stop_mic_after:
+            time.sleep(0.25)
+            try:
+                voice_stop = client.voice_control("stop")
+            except Exception as stop_exc:
+                voice_stop = {"ok": False, "error": str(stop_exc)}
 
     wait_res = None
     if wait_sec and wait_sec > 0:

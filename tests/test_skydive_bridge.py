@@ -1,4 +1,4 @@
-"""Unit & MCP protocol tests for AIRI Codex Skydive Controller."""
+"""Unit & MCP protocol tests for Codex Skydive Controller (including 0-quota local STT & quota guardrails)."""
 
 from __future__ import annotations
 
@@ -12,10 +12,11 @@ from unittest.mock import MagicMock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "python"))
 
+import local_stt  # noqa: E402
 import voice_audio  # noqa: E402
 
 
-class TestVoiceAudio(unittest.TestCase):
+class TestVoiceAudioAndQuotaGuards(unittest.TestCase):
     def test_default_voice_selection(self) -> None:
         self.assertEqual(voice_audio.detect_default_tts_voice("帮我打开记事本"), "Microsoft Huihui Desktop")
         self.assertEqual(voice_audio.detect_default_tts_voice("Open Calculator please"), "Microsoft Zira Desktop")
@@ -24,7 +25,6 @@ class TestVoiceAudio(unittest.TestCase):
 
     def test_classify_audio_detects_vbcable_and_rejects_todesk_as_loopback(self) -> None:
         hostapis = [{"name": "MME"}, {"name": "Windows WASAPI"}]
-        # Case 1: Only ToDesk Virtual Audio (non-loopback)
         devs_no_cable = [
             {"name": "扬声器 (Realtek(R) Audio)", "hostapi": 1, "max_input_channels": 0, "max_output_channels": 2, "default_samplerate": 48000},
             {"name": "扬声器 (ToDesk Virtual Audio)", "hostapi": 1, "max_input_channels": 0, "max_output_channels": 2, "default_samplerate": 44100},
@@ -35,7 +35,6 @@ class TestVoiceAudio(unittest.TestCase):
         self.assertIsNone(res1["preferredVirtualOutput"])
         self.assertIn("扬声器 (ToDesk Virtual Audio)", res1["nonLoopbackVirtualDevices"])
 
-        # Case 2: VB-Cable installed
         devs_with_cable = devs_no_cable + [
             {"name": "CABLE Input (VB-Audio Virtual Cable)", "hostapi": 1, "max_input_channels": 0, "max_output_channels": 2, "default_samplerate": 48000},
             {"name": "CABLE Output (VB-Audio Virtual Cable)", "hostapi": 1, "max_input_channels": 2, "max_output_channels": 0, "default_samplerate": 48000},
@@ -44,6 +43,13 @@ class TestVoiceAudio(unittest.TestCase):
         self.assertTrue(res2["virtualCableReady"])
         self.assertEqual(res2["preferredVirtualOutput"]["index"], 3)
         self.assertEqual(res2["preferredVirtualInput"]["index"], 4)
+
+    def test_speak_blocked_by_quota_guard_by_default(self) -> None:
+        fake_client = MagicMock()
+        res = voice_audio.speak_to_skydive(client=fake_client, text="打开记事本")
+        self.assertFalse(res["ok"])
+        self.assertTrue(res.get("quotaGuardBlocked"))
+        fake_client.voice_control.assert_not_called()
 
     def test_speak_auto_refuses_speaker_blast_when_no_loopback(self) -> None:
         fake_client = MagicMock()
@@ -57,17 +63,24 @@ class TestVoiceAudio(unittest.TestCase):
             client=fake_client,
             text="你好",
             audio_mode="auto",
+            allow_realtime_quota=True,
             audio_inventory=inv,
         )
         self.assertFalse(res["ok"])
         self.assertIn("Refusing to blast speakers", res["error"])
         fake_client.voice_control.assert_not_called()
 
-    def test_speak_virtual_cable_pipeline_order(self) -> None:
+    def test_speak_virtual_cable_auto_stops_mic_in_finally(self) -> None:
         events = []
         fake_client = MagicMock()
-        fake_client.voice_control.side_effect = lambda action: (events.append(f"voice:{action}"), {"ok": True, "state": "voice_listening" if action == "start" else "idle"})[1]
-        fake_client.wait_idle.side_effect = lambda timeout_ms: (events.append(f"wait:{timeout_ms}"), {"ok": True, "state": "idle", "timedOut": False})[1]
+        fake_client.voice_control.side_effect = lambda action: (
+            events.append(f"voice:{action}"),
+            {"ok": True, "state": "voice_listening" if action == "start" else "idle"},
+        )[1]
+        fake_client.wait_idle.side_effect = lambda timeout_ms: (
+            events.append(f"wait:{timeout_ms}"),
+            {"ok": True, "state": "idle", "timedOut": False},
+        )[1]
 
         inv = {
             "virtualCableReady": True,
@@ -87,7 +100,7 @@ class TestVoiceAudio(unittest.TestCase):
             client=fake_client,
             text="打开记事本",
             audio_mode="auto",
-            stop_mic_after=True,
+            allow_realtime_quota=True,
             wait_sec=10,
             audio_inventory=inv,
             synth_fn=fake_synth,
@@ -96,11 +109,38 @@ class TestVoiceAudio(unittest.TestCase):
         self.assertTrue(res["ok"])
         self.assertEqual(res["resolvedAudioMode"], "virtual_cable")
         self.assertEqual(res["ttsEngine"], "sapi")
+        # Default stop_mic_after=True must auto-close Skydive mic after playback
         self.assertEqual(events, ["synth:Microsoft Huihui Desktop", "voice:start", "play:30", "voice:stop", "wait:10000"])
+
+    def test_listen_and_send_zero_quota_pipeline(self) -> None:
+        fake_client = MagicMock()
+        fake_client.send_text.return_value = {"ok": True, "state": "running", "submitted": True}
+        fake_client.wait_idle.return_value = {"ok": True, "state": "idle", "timedOut": False}
+
+        res = local_stt.listen_and_send_to_skydive(
+            client=fake_client,
+            language="zh-CN",
+            submit=True,
+            wait_sec=15,
+            record_fn=lambda **kw: {"ok": True, "speechDetected": True, "wavPath": "fake_mic.wav", "durationSec": 1.8},
+            transcribe_fn=lambda wav, **kw: {"ok": True, "engine": "faster_whisper", "text": "打开谷歌浏览器"},
+        )
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["quotaMode"], "zero_quota_local_stt_to_text")
+        self.assertEqual(res["transcript"], "打开谷歌浏览器")
+        # Must NEVER touch Skydive's quota-burning native voice_control!
+        fake_client.voice_control.assert_not_called()
+        fake_client.send_text.assert_called_once_with(
+            text="打开谷歌浏览器",
+            submit=True,
+            reopen_on_complete=False,
+            clear_existing=True,
+        )
+        fake_client.wait_idle.assert_called_once_with(timeout_ms=15000)
 
 
 class TestCliAndMcp(unittest.TestCase):
-    def test_cli_list_audio_json(self) -> None:
+    def test_cli_list_audio_includes_local_stt(self) -> None:
         out = subprocess.check_output(
             [sys.executable, str(ROOT / "python" / "skydive_cli.py"), "list-audio"],
             text=True,
@@ -109,8 +149,19 @@ class TestCliAndMcp(unittest.TestCase):
         data = json.loads(out)
         self.assertTrue(data["ok"])
         self.assertIn("virtualCableReady", data)
-        self.assertTrue(data["edgeTtsAvailable"])
-        self.assertTrue(data["ffmpegAvailable"])
+        self.assertIn("localStt", data)
+        self.assertIn("windows_sapi", data["localStt"]["available"])
+
+    def test_cli_voice_start_blocked_without_opt_in(self) -> None:
+        proc = subprocess.run(
+            [sys.executable, str(ROOT / "python" / "skydive_cli.py"), "voice", "--action", "start"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        data = json.loads(proc.stdout)
+        self.assertTrue(data.get("quotaGuardBlocked"))
 
     def test_mcp_server_initialize_list_and_call(self) -> None:
         mcp_script = ROOT / "mcp" / "mcp-server.mjs"
@@ -120,6 +171,7 @@ class TestCliAndMcp(unittest.TestCase):
             {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
             {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "skydive_list_audio", "arguments": {}}},
             {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "skydive_status", "arguments": {"capture_screenshot": False}}},
+            {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "skydive_voice_control", "arguments": {"action": "start"}}},
         ]
         proc = subprocess.Popen(
             ["node", str(mcp_script)],
@@ -147,6 +199,7 @@ class TestCliAndMcp(unittest.TestCase):
                 "skydive_status",
                 "skydive_open",
                 "skydive_send_text",
+                "skydive_listen_and_send",
                 "skydive_voice_control",
                 "skydive_speak_command",
                 "skydive_stop",
@@ -155,8 +208,12 @@ class TestCliAndMcp(unittest.TestCase):
         )
         audio_payload = json.loads(by_id[3]["result"]["content"][0]["text"])
         self.assertTrue(audio_payload["ok"])
+        self.assertIn("localStt", audio_payload)
         status_payload = json.loads(by_id[4]["result"]["content"][0]["text"])
         self.assertIn("bridgeRunning", status_payload)
+        guard_payload = json.loads(by_id[5]["result"]["content"][0]["text"])
+        self.assertTrue(guard_payload.get("quotaGuardBlocked"))
+        self.assertTrue(by_id[5]["result"]["isError"])
 
 
 if __name__ == "__main__":

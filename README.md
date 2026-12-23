@@ -6,6 +6,12 @@
 
 ---
 
+> **Quota Alert (`Listening` Burn Protection)**: Skydive's native microphone button (`Speak to Skydive, Share your screen`) opens a live **OpenAI Realtime Multimodal Voice + Screen Sharing** session that continuously consumes Codex Weekly Limit even while sitting idle in `Listening`.
+>
+> For **0-quota voice listening**, use `listen-send` (`skydive_listen_and_send`), which performs local microphone VAD + offline STT (`faster-whisper` / `whisper` / `funasr` / built-in Windows SAPI) and dispatches the recognized text via `send-text`. Native Realtime mic commands (`voice start` / `speak`) are guarded behind explicit `--allow-realtime-quota` opt-in, and `speak` automatically stops the mic inside a `finally` block.
+
+---
+
 ## Why This Exists
 
 OpenAI's **Skydive** (`Skydive.exe`, bundled with Microsoft Store `OpenAI.Codex`) is a native **WinUI 3 + Swift** desktop overlay running at `Integrity=High (0x3000), UIAccess=true`. Two Windows quirks make naive desktop automation fail against it:
@@ -33,9 +39,9 @@ flowchart LR
 ### Features
 - **Zero-SDK C# Build**: Compiles `SkydiveBridge.exe` (~36 KB) using Windows built-in `.NET Framework 4.x csc.exe` — no .NET SDK or NuGet needed.
 - **Native Text Input (`send-text`)**: Expands Skydive, writes Unicode/CJK directly via UIA `ValuePattern.SetValue` (with clipboard backup/restore fallback), supports `--no-submit` dry-run drafting, `Enter` or `Ctrl+Enter` (`--reopen-on-complete`), and `--wait-sec` live status polling (`WorkingTitle` timeline).
-- **Native Voice Control (`voice`)**: Zero-cursor-hijack UIA `InvokePattern` toggle for Skydive's `Mic` (`Speak to Skydive`) and deterministic `Stop Skydive` termination.
-- **Offline TTS → Virtual Mic (`speak`)**: Uses zero-network Windows SAPI (`Microsoft Huihui Desktop` / `Microsoft Zira Desktop` + `ffmpeg` 48kHz stereo WAV, optional `edge-tts` with SAPI fallback). Auto-detects true local-loopback virtual cables (`VB-Cable` / `VoiceMeeter`) while rejecting non-loopback virtual drivers (`ToDesk Virtual Audio`, etc.) and refusing unprompted speaker blasts under `audio_mode="auto"`.
-- **MCP Server + Universal Skill**: Exposes 7 MCP tools (`skydive_status`, `skydive_open`, `skydive_send_text`, `skydive_voice_control`, `skydive_speak_command`, `skydive_stop`, `skydive_list_audio`) and installs a global deduplicated Skill discoverable by Antigravity Desktop, `agy` CLI, subagents, Codex, and Orca.
+- **0-Quota Local Voice Input (`listen-send`)**: Records local mic with RMS VAD (or reads an audio file), transcribes **100% locally offline** (`faster-whisper` GPU/CPU, `whisper`, `funasr`, or zero-install built-in Windows SAPI), and dispatches via `send-text` — **zero Codex weekly quota spent while listening or pausing**.
+- **Anti-Burn Guardrails on Native Realtime Voice (`voice` / `speak`)**: Opening Skydive's native Realtime Voice+Screen mic requires explicit `--allow-realtime-quota` (`allow_realtime_quota: true`) opt-in; `speak` defaults to `stop_mic_after=True` inside a `try/finally` block so Skydive is never left dangling in `Listening`.
+- **MCP Server + Universal Skill**: Exposes 8 MCP tools (`skydive_status`, `skydive_open`, `skydive_send_text`, `skydive_listen_and_send`, `skydive_voice_control`, `skydive_speak_command`, `skydive_stop`, `skydive_list_audio`) and installs a global deduplicated Skill discoverable by Antigravity Desktop, `agy` CLI, subagents, Codex, and Orca.
 
 ---
 
@@ -73,13 +79,16 @@ python .\python\skydive_cli.py stop
 # Execute a real task and wait for completion
 python .\python\skydive_cli.py send-text --text "Open Google Chrome" --wait-sec 45
 
-# Toggle Skydive's native microphone for human voice input
-python .\python\skydive_cli.py voice --action start
+# 0-quota local voice input (local mic VAD -> local offline STT -> send-text)
+python .\python\skydive_cli.py listen-send --language zh-CN --wait-sec 45
+
+# Native Realtime Voice+Screen mic (WARNING: drains weekly limit while Listening; requires explicit opt-in)
+python .\python\skydive_cli.py voice --action start --allow-realtime-quota
 python .\python\skydive_cli.py voice --action stop
 
-# Check audio devices / VB-Cable readiness, and inject TTS speech
+# Check audio devices, VB-Cable & local STT engines
 python .\python\skydive_cli.py list-audio
-python .\python\skydive_cli.py speak --text "Open Notepad" --audio-mode auto
+python .\python\skydive_cli.py speak --text "Open Notepad" --audio-mode auto --allow-realtime-quota
 ```
 
 ---
@@ -92,9 +101,10 @@ When registered via `install.ps1` (or `orca bot tools add` pointing to `node <re
 | :--- | :--- |
 | `skydive_status` | Query Bridge/Skydive health, UIA tree, `workingTitle`, `draftText`, control rects, optional PNG screenshot |
 | `skydive_open` | Launch (`chatgpt-desktop.exe --open-skydive`) or focus/expand Skydive |
-| `skydive_send_text` | Type and optionally submit a text command (`Enter` / `Ctrl+Enter`) with optional completion wait |
-| `skydive_voice_control` | `start` / `stop` / `toggle` / `expand` Skydive's native microphone UI |
-| `skydive_speak_command` | Synthesize offline SAPI TTS (or play an audio file) into Skydive's voice input |
+| `skydive_send_text` | **[Lowest Quota]** Type and optionally submit a text command (`Enter` / `Ctrl+Enter`) with optional completion wait |
+| `skydive_listen_and_send` | **[0-Quota Voice]** Local mic VAD (or audio file) -> offline local STT -> `send_text` (never leaves Skydive `Listening`) |
+| `skydive_voice_control` | `stop` always allowed; `start`/`toggle`/`expand` require explicit `allow_realtime_quota: true` guard |
+| `skydive_speak_command` | Synthesize offline SAPI TTS into Skydive native mic (requires `allow_realtime_quota: true`; auto-closes mic in `finally`) |
 | `skydive_stop` | Click `Stop Skydive` (or send documented double-`Esc`), optionally hiding the composer |
 | `skydive_list_audio` | Inspect WASAPI/MME devices and detect true loopback virtual cables |
 

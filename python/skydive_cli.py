@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unified CLI for controlling OpenAI Codex Skydive (text + voice + status + stop)."""
+"""Unified CLI for controlling OpenAI Codex Skydive (text + 0-quota local voice + guarded native mic)."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from pathlib import Path
 # Ensure sibling imports work regardless of CWD
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from local_stt import detect_available_stt_engines, listen_and_send_to_skydive
 from pipe_client import (
     INSTALL_UIACCESS_SCRIPT_PATH,
     START_SCRIPT_PATH,
@@ -38,35 +39,77 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("open", help="Launch or expand/focus Skydive composer")
 
-    sp_text = sub.add_parser("send-text", help="Type and optionally submit a text command to Skydive")
+    sp_text = sub.add_parser("send-text", help="Type and optionally submit a text command to Skydive (recommended, minimal quota)")
     sp_text.add_argument("--text", required=True, help="Text instruction to send to Skydive")
     sp_text.add_argument("--no-submit", action="store_true", help="Fill draft without pressing Enter")
     sp_text.add_argument("--reopen-on-complete", action="store_true", help="Submit with Ctrl+Enter to reopen on completion")
     sp_text.add_argument("--keep-existing", action="store_true", help="Append instead of clearing existing draft")
     sp_text.add_argument("--wait-sec", type=float, default=0.0, help="Optionally wait up to N seconds for task completion")
 
-    sp_voice = sub.add_parser("voice", help="Control Skydive native microphone button")
-    sp_voice.add_argument("--action", choices=["start", "stop", "toggle", "expand"], default="toggle")
+    sp_listen = sub.add_parser(
+        "listen-send",
+        help="0-quota voice input: record local mic (VAD) or audio file -> local offline STT -> send-text to Skydive",
+    )
+    sp_listen.add_argument("--audio-file", default=None, help="Transcribe an existing audio file instead of live mic recording")
+    sp_listen.add_argument("--input-device", default=None, help="Microphone device index or substring name")
+    sp_listen.add_argument("--language", default="zh-CN", help="Recognition language/culture (default: zh-CN)")
+    sp_listen.add_argument(
+        "--stt-engine",
+        choices=["auto", "faster_whisper", "whisper", "funasr", "windows_sapi"],
+        default="auto",
+        help="Local offline STT engine (default: auto)",
+    )
+    sp_listen.add_argument("--stt-model", default=None, help="Optional STT model name/path override")
+    sp_listen.add_argument("--max-wait-sec", type=float, default=10.0, help="Max seconds to wait for speech to begin")
+    sp_listen.add_argument("--max-record-sec", type=float, default=20.0, help="Max recording duration once speaking")
+    sp_listen.add_argument("--silence-sec", type=float, default=1.2, help="Trailing silence seconds to stop recording")
+    sp_listen.add_argument("--energy-threshold", type=float, default=0.012, help="VAD RMS energy threshold")
+    sp_listen.add_argument("--no-submit", action="store_true", help="Stage recognized text as draft without pressing Enter")
+    sp_listen.add_argument("--reopen-on-complete", action="store_true", help="Submit with Ctrl+Enter")
+    sp_listen.add_argument("--wait-sec", type=float, default=0.0, help="Wait up to N seconds for Skydive task completion")
 
-    sp_speak = sub.add_parser("speak", help="Synthesize TTS (or play audio file) into Skydive voice input")
-    sp_speak.add_argument("--text", default=None, help="Text to synthesize via edge-tts")
+    sp_voice = sub.add_parser(
+        "voice",
+        help="Control Skydive native Realtime Voice+Screen mic (WARNING: Listening burns Codex weekly quota; prefer listen-send)",
+    )
+    sp_voice.add_argument("--action", choices=["start", "stop", "toggle", "expand"], default="stop")
+    sp_voice.add_argument(
+        "--allow-realtime-quota",
+        action="store_true",
+        help="Explicit opt-in required for 'start'/'toggle' because Skydive native Listening burns Codex weekly limit continuously.",
+    )
+
+    sp_speak = sub.add_parser(
+        "speak",
+        help="Synthesize TTS (or play audio file) into Skydive native mic (requires --allow-realtime-quota; auto-stops mic after playback)",
+    )
+    sp_speak.add_argument("--text", default=None, help="Text to synthesize via offline SAPI / edge-tts")
     sp_speak.add_argument("--audio-file", default=None, help="Existing audio file (.wav/.mp3/etc.) to play")
     sp_speak.add_argument("--voice", default=None, help="Override TTS voice (default: Microsoft Huihui/Zira Desktop)")
-    sp_speak.add_argument("--tts-engine", choices=["auto", "sapi", "edge_tts"], default="auto", help="TTS engine (auto/sapi offline or edge_tts with SAPI fallback)")
+    sp_speak.add_argument("--tts-engine", choices=["auto", "sapi", "edge_tts"], default="auto")
     sp_speak.add_argument("--rate", default="+0%", help="Speech rate adjustment (e.g. +10%%)")
     sp_speak.add_argument("--audio-mode", choices=["auto", "virtual_cable", "acoustic"], default="auto")
     sp_speak.add_argument("--output-device", default=None, help="Explicit sounddevice index or substring name")
-    sp_speak.add_argument("--stop-mic-after", action="store_true", help="Toggle Skydive mic off after playback")
+    sp_speak.add_argument(
+        "--keep-mic-open",
+        action="store_true",
+        help="Keep Skydive mic open after playback (NOT recommended: burns Codex weekly limit while idle).",
+    )
+    sp_speak.add_argument(
+        "--allow-realtime-quota",
+        action="store_true",
+        help="Explicit opt-in required to open Skydive's Realtime Voice+Screen session.",
+    )
     sp_speak.add_argument("--wait-sec", type=float, default=0.0, help="Wait up to N seconds for Skydive to finish")
 
-    sp_stop = sub.add_parser("stop", help="Stop active Skydive task")
+    sp_stop = sub.add_parser("stop", help="Stop active Skydive task / Listening session immediately")
     sp_stop.add_argument("--hide", action="store_true", help="Also hide the Skydive composer")
 
     sp_wait = sub.add_parser("wait", help="Poll Skydive until idle/completed or timeout")
     sp_wait.add_argument("--timeout-sec", type=float, default=120.0)
     sp_wait.add_argument("--poll-ms", type=int, default=500)
 
-    sub.add_parser("list-audio", help="List audio devices and check virtual loopback cable readiness")
+    sub.add_parser("list-audio", help="List audio devices, virtual cable status, and local 0-quota STT engines")
     sub.add_parser("bridge-stop", help="Gracefully stop the SkydiveBridge daemon")
     return p
 
@@ -77,7 +120,9 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         if args.cmd == "list-audio":
-            return _emit(list_audio_devices())
+            info = list_audio_devices()
+            info["localStt"] = detect_available_stt_engines()
+            return _emit(info)
         if args.cmd == "status":
             return _emit(client.status(include_tree=args.include_tree, capture_screenshot=args.screenshot), exit_on_error=False)
         if args.cmd == "open":
@@ -92,7 +137,40 @@ def main(argv: list[str] | None = None) -> int:
             if res.get("ok") and not args.no_submit and args.wait_sec > 0:
                 res["waitResult"] = client.wait_idle(timeout_ms=int(args.wait_sec * 1000))
             return _emit(res)
+        if args.cmd == "listen-send":
+            res = listen_and_send_to_skydive(
+                client=client,
+                audio_file=args.audio_file,
+                input_device=args.input_device,
+                language=args.language,
+                stt_engine=args.stt_engine,
+                stt_model=args.stt_model,
+                max_wait_sec=args.max_wait_sec,
+                max_record_sec=args.max_record_sec,
+                silence_sec=args.silence_sec,
+                energy_threshold=args.energy_threshold,
+                submit=not args.no_submit,
+                reopen_on_complete=args.reopen_on_complete,
+                wait_sec=args.wait_sec,
+            )
+            return _emit(res)
         if args.cmd == "voice":
+            if args.action in ("start", "toggle", "expand") and not args.allow_realtime_quota:
+                return _emit(
+                    {
+                        "ok": False,
+                        "quotaGuardBlocked": True,
+                        "error": (
+                            f"Blocked 'voice --action {args.action}' by quota guardrail: Skydive's native microphone "
+                            "('Speak to Skydive, Share your screen') streams live audio + desktop frames and continuously "
+                            "consumes Codex Weekly Limit even while sitting in 'Listening'."
+                        ),
+                        "recommendedAlternatives": [
+                            "Use `listen-send` (`skydive_listen_and_send`) for 0-quota local microphone VAD + offline STT -> `send-text`.",
+                            "If you explicitly want OpenAI Realtime Voice, pass `--allow-realtime-quota` and call `voice --action stop` immediately when done.",
+                        ],
+                    }
+                )
             return _emit(client.voice_control(action=args.action))
         if args.cmd == "speak":
             res = speak_to_skydive(
@@ -104,7 +182,8 @@ def main(argv: list[str] | None = None) -> int:
                 tts_engine=args.tts_engine,
                 audio_mode=args.audio_mode,
                 output_device=args.output_device,
-                stop_mic_after=args.stop_mic_after,
+                stop_mic_after=not args.keep_mic_open,
+                allow_realtime_quota=args.allow_realtime_quota,
                 wait_sec=args.wait_sec,
             )
             return _emit(res)

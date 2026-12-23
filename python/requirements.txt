@@ -1,5 +1,7 @@
 sounddevice>=0.4.6
 numpy>=1.24.0
 Pillow>=10.0.0
-# Optional (offline Windows SAPI is used by default with zero network dependency):
+# Recommended for high-accuracy 0-quota local voice-to-text (`listen-send`):
+# faster-whisper>=1.1.0
+# Optional alternative cloud TTS (offline Windows SAPI is used by default):
 # edge-tts>=6.1.0
