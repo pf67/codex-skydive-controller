@@ -18,6 +18,7 @@ description: >-
    - **NEVER open Skydive's native microphone (`Listening` / `Speak to Skydive, Share your screen`)** for agent automation — it streams live audio + continuous desktop screenshots to OpenAI Realtime and drains Codex Weekly Limit every single second!
    - Always prefer **`skydive_run_task`** (`invoke-skydive.ps1 run-task --text "..." --timeout-sec 60`), which automatically enforces:
      - Pre-flight leak check (auto-stops Skydive if accidentally left in `voice_listening`).
+     - Usage-checkpoint detection (`paused_usage_prompt` when OpenAI pauses at a weekly-limit threshold with a `Continue` button; surfaces `pausedUsagePrompt: true` immediately instead of polling to timeout, and never silently clicks `Continue` unless `auto_continue_usage_pause: true`).
      - Busy protection (refuses duplicate overlapping submissions by default).
      - Native UIA `ValuePattern` text submission (never touches `Mic`).
      - Hard time budget (`timeout_sec`, default `60s`) with **`auto_stop_on_timeout: true`** so a stuck or looping Skydive run is immediately stopped instead of burning quota unattended.
@@ -27,7 +28,7 @@ description: >-
 ## 1. How to Invoke (MCP First, Universal CLI Fallback)
 
 1. **Preferred — MCP Server `codex_skydive`** (auto-loaded via global plugin `codex-skydive-controller`):
-   - **`skydive_run_task`** (**Primary Agent Entrypoint**): `{ text, timeout_sec=60, auto_stop_on_timeout=true, stop_if_busy=false, capture_after=false }`
+   - **`skydive_run_task`** (**Primary Agent Entrypoint**): `{ text, timeout_sec=60, auto_stop_on_timeout=true, stop_if_busy=false, auto_continue_usage_pause=false, capture_after=false }`
    - `skydive_status` (`include_tree`, `capture_screenshot`)
    - `skydive_stop` (`hide`)
    - `skydive_send_text` (low-level text send; supports `submit: false` for dry-run draft staging)
@@ -57,7 +58,8 @@ description: >-
 ```powershell
 & "$env:USERPROFILE\.agents\skills\codex-skydive-control\scripts\invoke-skydive.ps1" run-task --text "<清晰、带明确停止条件的指令>" --timeout-sec 60 --capture-after
 ```
-- Inspect returned JSON: `completed`, `timedOut`, `autoStopped`, `elapsedMs`, `timeline`, `finalState`, `usageNotice`.
+- Inspect returned JSON: `completed`, `timedOut`, `pausedUsagePrompt`, `autoStopped`, `elapsedMs`, `timeline`, `finalState`, `usageNotice`.
+- If `pausedUsagePrompt: true`, inform the user of `usageNotice` (e.g., `Paused · 48% of weekly limit left`) and ask whether to click `Continue` (or re-run with `--auto-continue-usage-pause` / `continue-prompt`).
 - Verify the real desktop side-effect independently (e.g. process/window/file check) before reporting success.
 
 ### Step 3: Emergency Stop
