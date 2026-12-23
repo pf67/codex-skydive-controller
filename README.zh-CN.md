@@ -27,11 +27,12 @@ Microsoft Store 版 `OpenAI.Codex` 自带的 **Skydive**（`Skydive.exe`）是�
 
 ```mermaid
 flowchart LR
-  A["Antigravity / agy CLI / Codex / Orca Bot"] -->|"MCP (7 个工具)"| M["mcp/mcp-server.mjs<br/>(Node.js stdio JSON-RPC 2.0)"]
+  A["Antigravity / agy CLI / Codex / Orca Bot"] -->|"MCP (10 个工具)"| M["mcp/mcp-server.mjs<br/>(Node.js stdio JSON-RPC 2.0)"]
   A -->|"全局 Skill CLI 回退"| C["python/skydive_cli.py"]
   M --> C
   C -->|"Named Pipe (当前用户 DACL + Medium SACL + 256-bit Token)"| B["bridge/SkydiveBridge.exe<br/>(C# High 0x3000 严格白名单)"]
   B -->|"原生 COM CUIAutomation8 + SendInput"| S["Skydive.exe<br/>(WinUI 3 High + UIAccess=true)"]
+  C -->|"只读 SQLite (?mode=ro)"| D["primary.sqlite3<br/>(任务回执与标题答复回读)"]
   C -->|"离线 Windows SAPI + ffmpeg"| V["python/voice_audio.py<br/>(VB-Cable 静默环回 / 显式扬声器)"]
   V -.->|"音频喂入麦克风"| S
 ```
@@ -39,14 +40,17 @@ flowchart LR
 ### 核心特性
 - **零 SDK 秒编译**：基于 Windows 内置 `.NET Framework 4.x csc.exe` 编译约 36 KB 单文件 `SkydiveBridge.exe`，无需 .NET SDK。
 - **精准文本通道（`send-text`）**：自动展开聚焦 `TaskText`，优先走原生 UIA `ValuePattern.SetValue` 写入中英文并 100% 回读验真（失败自动回退剪贴板备份还原粘贴），支持 `--no-submit` 防误发草稿、`Enter` / `Ctrl+Enter` 提交及 `--wait-sec` 任务完成轮询。
-- **Agent 零浪费一站式调度器（`run-task` / MCP `skydive_run_task`）**：专为 AI Agent 自主操控 Skydive 打造，自动落实 4 道防浪费护栏：
+- **Agent 零浪费一站式调度器（`run-task` / MCP `skydive_run_task`）**：专为 AI Agent 自主操控 Skydive 打造，自动落实 6 道防浪费与防卡死护栏：
   1. 前置自动掐断任何误残留的 `voice_listening` 实时语音流；
   2. 前置忙检：Skydive 已在运行时默认拒发（`busy: true`），避免重复派发叠加计费；
   3. 仅走原生 UIA `ValuePattern` 文本提交，绝不触碰烧额度的原生语音模式；
-  4. 强制时长预算（`--timeout-sec`，默认 `60s`）+ **默认 `auto_stop_on_timeout=True`**，一旦 Skydive 卡死或循环超时立刻强点 `Stop Skydive` 止损！
+  4. **自动破除周额度蓝色 `Continue` 暂停条（`paused_usage_prompt`）**：默认自动点击白名单 `Continue` / `Resume`（绝不点 `Upgrade`/`Buy`），配 `5%` 剩余周额度底线与最多 2 次上限；
+  5. **断网快败（`connection_error`）**：识别 `Couldn't connect to Skydive [Retry]` 时自动重试 1 次，若仍断连立即自动点 `Stop` 快速退出并提示检查 TUN/UWP 回环，不傻等超时；
+  6. 强制时长预算（`--timeout-sec`，默认 `60s`）+ **默认 `auto_stop_on_timeout=True`**，一旦 Skydive 卡死或循环超时立刻强点 `Stop Skydive` 止损！
+- **只读 SQLite 任务回执与结构化答复回读（`--return-reply` / `history` / `skydive_task_history`）**：严格只读打开官方本地 `primary.sqlite3`（`?mode=ro`，绝不解密 `ciphertext` 或读取凭据），每次 `run-task` 自动附带 `taskId`、`taskState`、`taskTitle`、`stepCounts`；开启 `--return-reply`（`return_reply: true`，任务标题回传思路致谢 MIT 开源项目 `PallavAg/skydive-mac-cli` 与 `Wangnov/skydive-cli`）时，自动附带随机尾标 `[SKY-XXXXXX]` 并按 fail-closed 校验提取精准的 `replyText` 与 `replyMatched`！
 - **零额度本地语音通道（`listen-send`）**：本机麦克风 RMS VAD 自动起停录音（或直接传入音频文件）→ 100% 本机离线转文字（支持 `faster-whisper` GPU/CPU、`whisper`、`funasr` 及零依赖内置 Windows SAPI）→ 自动走 `send-text` 提交，监听阶段 **0 Codex 额度消耗**。
 - **原生 Realtime 语音防烧额度护栏（`voice` / `speak`）**：开启 Skydive 原生麦克风需显式传 `--allow-realtime-quota`（`allow_realtime_quota: true`）防止误烧周额度；`speak` 播完默认在 `try/finally` 中自动点击 `Stop Skydive` 彻底关麦。
-- **全局 Skill + MCP Server**：`install.ps1` 一键安装至 `~/.gemini/config/plugins/codex-skydive-controller` 与 `~/.agents/skills/codex-skydive-control`（并建立 `~/.gemini/config/skills/` Junction），暴露 9 个 MCP 工具（首选 `skydive_run_task`），让 Antigravity 桌面端、`agy` CLI、子 Agent 以及 Codex / Orca 全部可直接调用。
+- **全局 Skill + MCP Server**：`install.ps1` 一键安装至 `~/.gemini/config/plugins/codex-skydive-controller` 与 `~/.agents/skills/codex-skydive-control`（并建立 `~/.gemini/config/skills/` Junction），暴露 10 个 MCP 工具（首选 `skydive_run_task` 与 `skydive_task_history`），让 Antigravity 桌面端、`agy` CLI、子 Agent 以及 Codex / Orca 全部可直接调用。
 
 ---
 
@@ -72,6 +76,12 @@ python .\python\skydive_cli.py status --screenshot
 
 # 【Agent 自主调度首选】限时执行 + 忙检 + 残麦自动清理 + 超时自动急停止损
 python .\python\skydive_cli.py run-task --text "打开谷歌浏览器，激活窗口后立即停止" --timeout-sec 45
+
+# 【结构化结果回读】让 Skydive 查询桌面应用数据并只读从 primary.sqlite3 提取核验后的 replyText
+python .\python\skydive_cli.py run-task --text "用计算器计算 311 + 137，只返回结果数字" --return-reply --timeout-sec 45
+
+# 【零额度 · 无需 UAC】只读查询最近官方 Skydive 任务历史与耗时
+python .\python\skydive_cli.py history --limit 10
 
 # 安全草稿测试（仅写入不提交）+ 急停清空
 python .\python\skydive_cli.py send-text --text "联调测试：Hello Skydive" --no-submit

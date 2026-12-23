@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -14,6 +16,7 @@ sys.path.insert(0, str(ROOT / "python"))
 
 import local_stt  # noqa: E402
 import task_runner  # noqa: E402
+import task_store  # noqa: E402
 import voice_audio  # noqa: E402
 
 
@@ -148,7 +151,7 @@ class TestAgentTaskRunner(unittest.TestCase):
         fake.wait_idle.return_value = {"ok": True, "state": "running", "timedOut": True, "timeline": [{"elapsedMs": 500, "state": "running", "workingTitle": "Working"}]}
         fake.stop.return_value = {"ok": True, "state": "idle", "stopped": True}
 
-        res = task_runner.run_agent_task(fake, text="打开记事本", timeout_sec=12)
+        res = task_runner.run_agent_task(fake, text="打开记事本", timeout_sec=12, read_task_store=False)
         self.assertFalse(res["ok"])
         self.assertTrue(res["timedOut"])
         self.assertTrue(res["autoStopped"])
@@ -175,7 +178,7 @@ class TestAgentTaskRunner(unittest.TestCase):
         fake.send_text.return_value = {"ok": True, "state": "running", "inputMethod": "uia_value_pattern", "submitMethod": "enter"}
         fake.wait_idle.return_value = {"ok": True, "state": "idle", "timedOut": False, "timeline": [{"elapsedMs": 3000, "state": "idle", "workingTitle": ""}]}
 
-        res = task_runner.run_agent_task(fake, text="打开计算器，完成后立即停止", timeout_sec=30)
+        res = task_runner.run_agent_task(fake, text="打开计算器，完成后立即停止", timeout_sec=30, read_task_store=False)
         self.assertTrue(res["ok"])
         self.assertTrue(res["completed"])
         self.assertTrue(res["leakedVoiceStopped"])
@@ -206,7 +209,7 @@ class TestAgentTaskRunner(unittest.TestCase):
         ]
         fake.continue_prompt.return_value = {"ok": True, "continued": True, "actionName": "Continue", "method": "uia_invoke", "state": "running"}
 
-        res = task_runner.run_agent_task(fake, text="打开记事本", timeout_sec=30)
+        res = task_runner.run_agent_task(fake, text="打开记事本", timeout_sec=30, read_task_store=False)
         self.assertTrue(res["ok"])
         self.assertTrue(res["completed"])
         self.assertTrue(res["usagePauseContinued"])
@@ -226,7 +229,7 @@ class TestAgentTaskRunner(unittest.TestCase):
             "controls": {"Action": {"name": "Continue"}},
         }
 
-        res = task_runner.run_agent_task(fake, text="打开记事本", timeout_sec=30, auto_continue_usage_pause=False)
+        res = task_runner.run_agent_task(fake, text="打开记事本", timeout_sec=30, auto_continue_usage_pause=False, read_task_store=False)
         self.assertFalse(res["ok"])
         self.assertTrue(res["pausedUsagePrompt"])
         self.assertFalse(res["timedOut"])
@@ -247,7 +250,7 @@ class TestAgentTaskRunner(unittest.TestCase):
             "controls": {"Action": {"name": "Continue"}},
         }
 
-        res = task_runner.run_agent_task(fake, text="打开记事本", timeout_sec=30, min_weekly_limit_pct=5)
+        res = task_runner.run_agent_task(fake, text="打开记事本", timeout_sec=30, min_weekly_limit_pct=5, read_task_store=False)
         self.assertFalse(res["ok"])
         self.assertTrue(res["pausedUsagePrompt"])
         self.assertTrue(res["quotaFloorReached"])
@@ -275,7 +278,7 @@ class TestAgentTaskRunner(unittest.TestCase):
         ]
         fake.retry_prompt.return_value = {"ok": True, "retried": True, "actionName": "Retry", "method": "uia_invoke", "state": "running"}
 
-        res = task_runner.run_agent_task(fake, text="测试", timeout_sec=30)
+        res = task_runner.run_agent_task(fake, text="测试", timeout_sec=30, read_task_store=False)
         self.assertTrue(res["ok"])
         self.assertFalse(res["connectionError"])
         self.assertEqual(res["connectionRetryCount"], 1)
@@ -303,7 +306,7 @@ class TestAgentTaskRunner(unittest.TestCase):
         }
         fake.stop.return_value = {"ok": True, "state": "idle", "stopped": True}
 
-        res = task_runner.run_agent_task(fake, text="测试", timeout_sec=60)
+        res = task_runner.run_agent_task(fake, text="测试", timeout_sec=60, read_task_store=False)
         self.assertFalse(res["ok"])
         self.assertTrue(res["connectionError"])
         self.assertFalse(res["timedOut"])
@@ -311,6 +314,186 @@ class TestAgentTaskRunner(unittest.TestCase):
         self.assertIn("UWP loopback", res["error"])
         fake.retry_prompt.assert_called_once()
         fake.stop.assert_called_once_with(hide=False)
+
+
+def _create_synthetic_skydive_db(db_path: Path) -> None:
+    conn = sqlite3.connect(str(db_path))
+    conn.executescript(
+        """
+        CREATE TABLE state (
+          singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+          revision INTEGER NOT NULL,
+          next_task_id INTEGER NOT NULL
+        );
+        CREATE TABLE tasks (
+          id INTEGER PRIMARY KEY CHECK(id>0),
+          record BLOB NOT NULL,
+          wire_bytes INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE history_items (
+          id TEXT PRIMARY KEY NOT NULL,
+          kind TEXT NOT NULL,
+          created REAL NOT NULL,
+          expires_at REAL NOT NULL,
+          revision INTEGER NOT NULL,
+          record BLOB NOT NULL
+        );
+        CREATE TABLE history_session (
+          singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+          writer_pid INTEGER
+        );
+        INSERT INTO state (singleton, revision, next_task_id) VALUES (1, 10, 2);
+        INSERT INTO history_session (singleton, writer_pid) VALUES (1, 4242);
+        """
+    )
+    old_task = json.dumps(
+        {
+            "id": 1,
+            "submission_id": "OLD-SUB-1",
+            "request": "Old task",
+            "title": "Old title",
+            "state": "done",
+            "source": "typed",
+            "created": 1000.0,
+            "changed": 1004.5,
+        },
+        ensure_ascii=False,
+    ).encode("utf-8")
+    conn.execute("INSERT INTO tasks (id, record, wire_bytes) VALUES (1, ?, ?)", (old_task, len(old_task)))
+    conn.commit()
+    conn.close()
+
+
+class TestTaskStoreAndReplyReadback(unittest.TestCase):
+    def test_extract_reply_from_title_fail_closed(self) -> None:
+        ok, val = task_store.extract_reply_from_title("448 [SKY-A1B2C3]", "SKY-A1B2C3")
+        self.assertTrue(ok)
+        self.assertEqual(val, "448")
+
+        ok2, val2 = task_store.extract_reply_from_title("下载完成：共 8 个文件 [SKY-A1B2C3]。", "SKY-A1B2C3")
+        self.assertTrue(ok2)
+        self.assertEqual(val2, "下载完成：共 8 个文件")
+
+        # Wrong / missing marker must fail closed
+        ok3, val3 = task_store.extract_reply_from_title("448 [SKY-FFFFFF]", "SKY-A1B2C3")
+        self.assertFalse(ok3)
+        self.assertIsNone(val3)
+
+    def test_run_task_return_reply_reads_verified_sqlite_title(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            db = Path(td) / "primary.sqlite3"
+            _create_synthetic_skydive_db(db)
+
+            fake = MagicMock()
+            fake.status.return_value = {"ok": True, "bridgeRunning": True, "state": "idle", "skydivePid": 4242}
+
+            def fake_send_text(text: str, **kw: object) -> dict:
+                # Extract marker appended by run_agent_task and write simulated completed task row
+                marker_idx = text.rfind("SKY-")
+                marker = text[marker_idx : marker_idx + 10]
+                rec = json.dumps(
+                    {
+                        "id": 2,
+                        "submission_id": "SUB-2",
+                        "request": text,
+                        "title": f"448 [{marker}]",
+                        "state": "done",
+                        "source": "typed",
+                        "created": 2000.0,
+                        "changed": 2006.2,
+                    },
+                    ensure_ascii=False,
+                ).encode("utf-8")
+                h1 = json.dumps({"id": "s1/i1", "kind": "reasoning", "task_ids": [2], "ciphertext": "OPAQUE"}).encode("utf-8")
+                h2 = json.dumps({"id": "s1/i2", "kind": "command", "task_ids": [2], "ciphertext": "OPAQUE"}).encode("utf-8")
+                conn = sqlite3.connect(str(db))
+                conn.execute("INSERT INTO tasks (id, record, wire_bytes) VALUES (2, ?, ?)", (rec, len(rec)))
+                conn.execute("INSERT INTO history_items VALUES ('s1/i1', 'reasoning', 2001.0, 9999.0, 1, ?)", (h1,))
+                conn.execute("INSERT INTO history_items VALUES ('s1/i2', 'command', 2002.0, 9999.0, 1, ?)", (h2,))
+                conn.commit()
+                conn.close()
+                return {"ok": True, "state": "running", "inputMethod": "uia_value_pattern", "submitMethod": "enter"}
+
+            fake.send_text.side_effect = fake_send_text
+            fake.wait_idle.return_value = {"ok": True, "state": "idle", "timedOut": False, "timeline": []}
+
+            res = task_runner.run_agent_task(
+                fake,
+                text="Calculate 311 + 137",
+                timeout_sec=30,
+                return_reply=True,
+                task_store_path=str(db),
+            )
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["taskStoreAvailable"])
+            self.assertEqual(res["taskId"], 2)
+            self.assertEqual(res["submissionId"], "SUB-2")
+            self.assertEqual(res["taskState"], "done")
+            self.assertTrue(res["requestMatched"])
+            self.assertTrue(res["replyRequested"])
+            self.assertTrue(res["replyMatched"])
+            self.assertEqual(res["replyText"], "448")
+            self.assertEqual(res["replySource"], "skydive_task_title")
+            self.assertEqual(res["stepCounts"], {"reasoning": 1, "command": 1})
+
+    def test_run_task_return_reply_fails_closed_when_marker_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            db = Path(td) / "primary.sqlite3"
+            _create_synthetic_skydive_db(db)
+
+            fake = MagicMock()
+            fake.status.return_value = {"ok": True, "bridgeRunning": True, "state": "idle", "skydivePid": 4242}
+
+            def fake_send_text(text: str, **kw: object) -> dict:
+                rec = json.dumps(
+                    {
+                        "id": 2,
+                        "submission_id": "SUB-3",
+                        "request": text,
+                        "title": "Some generic title without marker",
+                        "state": "done",
+                        "source": "typed",
+                        "created": 3000.0,
+                        "changed": 3003.0,
+                    },
+                    ensure_ascii=False,
+                ).encode("utf-8")
+                conn = sqlite3.connect(str(db))
+                conn.execute("INSERT INTO tasks (id, record, wire_bytes) VALUES (2, ?, ?)", (rec, len(rec)))
+                conn.commit()
+                conn.close()
+                return {"ok": True, "state": "running", "inputMethod": "uia_value_pattern", "submitMethod": "enter"}
+
+            fake.send_text.side_effect = fake_send_text
+            fake.wait_idle.return_value = {"ok": True, "state": "idle", "timedOut": False, "timeline": []}
+
+            res = task_runner.run_agent_task(
+                fake,
+                text="Return value",
+                timeout_sec=30,
+                return_reply=True,
+                task_store_path=str(db),
+            )
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["taskId"], 2)
+            self.assertTrue(res["requestMatched"])
+            self.assertFalse(res["replyMatched"])
+            self.assertIsNone(res["replySource"])
+
+    def test_cli_history_reads_synthetic_db(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            db = Path(td) / "primary.sqlite3"
+            _create_synthetic_skydive_db(db)
+            out = subprocess.check_output(
+                [sys.executable, str(ROOT / "python" / "skydive_cli.py"), "history", "--db-path", str(db), "--limit", "5"],
+                text=True,
+                encoding="utf-8",
+            )
+            data = json.loads(out)
+            self.assertTrue(data["ok"])
+            self.assertEqual(data["count"], 1)
+            self.assertEqual(data["tasks"][0]["taskId"], 1)
+            self.assertEqual(data["tasks"][0]["title"], "Old title")
 
 
 class TestCliAndMcp(unittest.TestCase):
@@ -346,6 +529,7 @@ class TestCliAndMcp(unittest.TestCase):
             {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "skydive_list_audio", "arguments": {}}},
             {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "skydive_status", "arguments": {"capture_screenshot": False}}},
             {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "skydive_voice_control", "arguments": {"action": "start"}}},
+            {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "skydive_task_history", "arguments": {"limit": 3}}},
         ]
         proc = subprocess.Popen(
             ["node", str(mcp_script)],
@@ -379,6 +563,7 @@ class TestCliAndMcp(unittest.TestCase):
                 "skydive_speak_command",
                 "skydive_stop",
                 "skydive_list_audio",
+                "skydive_task_history",
             ],
         )
         audio_payload = json.loads(by_id[3]["result"]["content"][0]["text"])
@@ -389,6 +574,8 @@ class TestCliAndMcp(unittest.TestCase):
         guard_payload = json.loads(by_id[5]["result"]["content"][0]["text"])
         self.assertTrue(guard_payload.get("quotaGuardBlocked"))
         self.assertTrue(by_id[5]["result"]["isError"])
+        hist_payload = json.loads(by_id[6]["result"]["content"][0]["text"])
+        self.assertIn("available", hist_payload)
 
 
 if __name__ == "__main__":

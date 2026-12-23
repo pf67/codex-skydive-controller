@@ -20,6 +20,8 @@ description: >-
      - Pre-flight leak check (auto-stops Skydive if accidentally left in `voice_listening`).
      - Usage-checkpoint auto-unblock (`paused_usage_prompt` when OpenAI pauses at a weekly-limit threshold with the blue `Continue` button): enabled by default (`auto_continue_usage_pause: true`) when remaining weekly quota `>= 5%` (`min_weekly_limit_pct`), strictly whitelisted to `Continue`/`Resume`/`继续` buttons only (never `Upgrade`/`Buy`), capped at 2 retries per task so automation never stalls or loops.
      - Busy protection (refuses duplicate overlapping submissions by default).
+     - Connection-error fast-fail (`connection_error` on `Couldn't connect to Skydive [Retry]`): retries once automatically, then stops cleanly instead of waiting out the full timeout.
+     - Read-only SQLite task receipt & optional structured reply readback (`return_reply: true` / `--return-reply`): matches the newly created official task in `primary.sqlite3` (strictly read-only, zero decryption) to return `taskId`, `taskState`, `taskTitle`, `stepCounts`, and verified `replyText` / `replyMatched`.
      - Native UIA `ValuePattern` text submission (never touches `Mic`).
      - Hard time budget (`timeout_sec`, default `60s`) with **`auto_stop_on_timeout: true`** so a stuck or looping Skydive run is immediately stopped instead of burning quota unattended.
 3. **One-Shot Bounded Prompts**: Combine related GUI actions into **one concise, self-contained instruction with an explicit stop condition** (e.g., `"打开微信并把窗口置顶，完成后立即停止，不要发送任何消息"`). Avoid multi-turn back-and-forth chatter.
@@ -28,7 +30,8 @@ description: >-
 ## 1. How to Invoke (MCP First, Universal CLI Fallback)
 
 1. **Preferred — MCP Server `codex_skydive`** (auto-loaded via global plugin `codex-skydive-controller`):
-   - **`skydive_run_task`** (**Primary Agent Entrypoint**): `{ text, timeout_sec=60, auto_stop_on_timeout=true, stop_if_busy=false, auto_continue_usage_pause=true, min_weekly_limit_pct=5, capture_after=false }`
+   - **`skydive_run_task`** (**Primary Agent Entrypoint**): `{ text, timeout_sec=60, auto_stop_on_timeout=true, stop_if_busy=false, auto_continue_usage_pause=true, min_weekly_limit_pct=5, return_reply=false, capture_after=false }`
+   - `skydive_task_history` (`limit=10`): 0-quota, 0-UAC read-only inspection of recent official Skydive tasks from local `primary.sqlite3`
    - `skydive_status` (`include_tree`, `capture_screenshot`)
    - `skydive_stop` (`hide`)
    - `skydive_send_text` (low-level text send; supports `submit: false` for dry-run draft staging)
@@ -58,7 +61,8 @@ description: >-
 ```powershell
 & "$env:USERPROFILE\.agents\skills\codex-skydive-control\scripts\invoke-skydive.ps1" run-task --text "<清晰、带明确停止条件的指令>" --timeout-sec 60 --capture-after
 ```
-- Inspect returned JSON: `completed`, `timedOut`, `pausedUsagePrompt`, `usagePauseContinued`, `weeklyLimitLeftPct`, `autoStopped`, `elapsedMs`, `timeline`, `finalState`, `usageNotice`.
+- Inspect returned JSON: `completed`, `timedOut`, `connectionError`, `pausedUsagePrompt`, `usagePauseContinued`, `weeklyLimitLeftPct`, `autoStopped`, `elapsedMs`, `taskId`, `taskState`, `taskTitle`, `replyMatched`, `replyText`, `timeline`, `finalState`, `usageNotice`.
+- When you need Skydive to look up a value from a desktop app and return it to you, pass `return_reply: true` (`--return-reply`) and verify `replyMatched: true` before trusting `replyText`.
 - If `pausedUsagePrompt: true` (e.g., `quotaFloorReached: true` or `auto_continue_usage_pause: false`), inform the user of `usageNotice` and wait for confirmation.
 - Verify the real desktop side-effect independently (e.g. process/window/file check) before reporting success.
 

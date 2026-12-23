@@ -25,6 +25,7 @@ import time
 from typing import Any, Dict, Optional
 
 from pipe_client import SkydiveBridgeClient
+from task_store import build_title_reply_prompt, snapshot_high_water, wait_for_matched_task
 
 
 def _extract_usage_notice(status_obj: Optional[Dict[str, Any]]) -> Optional[str]:
@@ -105,6 +106,9 @@ def run_agent_task(
     min_weekly_limit_pct: int = 5,
     max_usage_continues: int = 2,
     max_connection_retries: int = 1,
+    return_reply: bool = False,
+    read_task_store: bool = True,
+    task_store_path: Optional[str] = None,
     reopen_on_complete: bool = False,
     capture_after: bool = False,
 ) -> Dict[str, Any]:
@@ -164,9 +168,21 @@ def run_agent_task(
         stopped_prior_task = True
         time.sleep(0.35)
 
-    # 4. Dispatch concise text command via native UIA ValuePattern (NEVER opens voice/mic!)
+    # 4. Snapshot read-only SQLite task-store high-water mark & optionally tag prompt for title reply
+    skydive_pid = pre.get("skydivePid") if isinstance(pre, dict) else None
+    high_water = (
+        snapshot_high_water(db_path=task_store_path, skydive_pid=skydive_pid)
+        if read_task_store
+        else {"available": False, "maxTaskId": 0}
+    )
+    if return_reply:
+        dispatch_text, reply_marker = build_title_reply_prompt(clean_text)
+    else:
+        dispatch_text, reply_marker = clean_text, None
+
+    # 5. Dispatch concise text command via native UIA ValuePattern (NEVER opens voice/mic!)
     send_res = client.send_text(
-        text=clean_text,
+        text=dispatch_text,
         submit=True,
         reopen_on_complete=reopen_on_complete,
         clear_existing=True,
@@ -255,7 +271,7 @@ def run_agent_task(
                 pass
         raise
 
-    # 6. Final state & optional visual verification screenshot
+    # 6. Final state, optional visual verification screenshot & read-only SQLite task receipt
     final_status = (
         client.status(include_tree=False, capture_screenshot=True)
         if capture_after
@@ -263,6 +279,19 @@ def run_agent_task(
     )
     if _is_usage_pause_status(final_status):
         paused_usage = True
+
+    store_receipt: Dict[str, Any] = {"available": False, "matched": False}
+    if read_task_store and high_water.get("available"):
+        settle = 2.5 if (not paused_usage and not connection_error) else 0.4
+        store_receipt = wait_for_matched_task(
+            min_task_id=int(high_water.get("maxTaskId", 0)),
+            expected_request=dispatch_text,
+            reply_marker=reply_marker,
+            settle_sec=settle,
+            db_path=task_store_path,
+            skydive_pid=skydive_pid,
+        )
+    matched_task = store_receipt.get("task") if isinstance(store_receipt.get("task"), dict) else None
 
     usage_notice = (
         _extract_usage_notice(final_status)
@@ -305,6 +334,19 @@ def run_agent_task(
         "workingTitle": final_status.get("workingTitle", "") if isinstance(final_status, dict) else "",
         "usageNotice": usage_notice,
         "screenshotPath": final_status.get("screenshotPath") if isinstance(final_status, dict) else None,
+        "taskStoreAvailable": bool(high_water.get("available")),
+        "taskId": matched_task.get("taskId") if matched_task else None,
+        "submissionId": matched_task.get("submissionId") if matched_task else None,
+        "taskState": matched_task.get("state") if matched_task else None,
+        "taskTitle": matched_task.get("title") if matched_task else None,
+        "taskReason": matched_task.get("reason") if matched_task else None,
+        "requestMatched": bool(store_receipt.get("requestMatched", False)) if matched_task else False,
+        "stepCounts": matched_task.get("stepCounts") if matched_task else None,
+        "replyRequested": bool(return_reply),
+        "replyMarker": reply_marker,
+        "replyMatched": bool(store_receipt.get("replyMatched", False)),
+        "replyText": store_receipt.get("replyText"),
+        "replySource": store_receipt.get("replySource"),
         "timeline": merged_timeline,
     }
     if last_continue_res is not None:

@@ -10,7 +10,7 @@ const PYTHON_BIN = process.env.SKYDIVE_BRIDGE_PYTHON || 'python'
 
 const SERVER_INFO = {
   name: 'codex_skydive',
-  version: '1.2.2',
+  version: '1.3.0',
 }
 
 const TOOL_DEFINITIONS = [
@@ -45,6 +45,10 @@ const TOOL_DEFINITIONS = [
         min_weekly_limit_pct: {
           type: 'number',
           description: '自动点击 Continue 所需的剩余周额度下限百分比（默认 5%，低于该值时自动停下汇报）。',
+        },
+        return_reply: {
+          type: 'boolean',
+          description: '是否开启结构化结果回传模式（默认 false）：自动附带随机标题回传标记，完成后只读查询本地 Skydive SQLite 任务库并提取经过核验的 replyText 与 replyMatched。',
         },
         capture_after: {
           type: 'boolean',
@@ -267,6 +271,21 @@ const TOOL_DEFINITIONS = [
       properties: {},
     },
   },
+  {
+    name: 'skydive_task_history',
+    description: '【零额度 · 无需 UAC/UIA】只读读取官方 Skydive 本地 primary.sqlite3 任务数据库，返回最近任务的 taskId、submissionId、state、title、request、耗时与步骤计数（绝不解密 ciphertext 或读取凭据）。',
+    inputSchema: {
+      type: 'object',
+      required: [],
+      additionalProperties: false,
+      properties: {
+        limit: {
+          type: 'number',
+          description: '返回最近任务条数（1–100，默认 10）。',
+        },
+      },
+    },
+  },
 ]
 
 function writeMessage(msg) {
@@ -330,6 +349,7 @@ function buildCliArgsForTool(name, args) {
       if (args.stop_if_busy) a.push('--stop-if-busy')
       if (args.auto_continue_usage_pause === false) a.push('--no-auto-continue-usage-pause')
       if (typeof args.min_weekly_limit_pct === 'number' && args.min_weekly_limit_pct >= 0) a.push('--min-weekly-limit-pct', String(Math.floor(args.min_weekly_limit_pct)))
+      if (args.return_reply) a.push('--return-reply')
       if (args.capture_after) a.push('--capture-after')
       return a
     }
@@ -392,6 +412,11 @@ function buildCliArgsForTool(name, args) {
     }
     case 'skydive_list_audio':
       return ['list-audio']
+    case 'skydive_task_history': {
+      const a = ['history']
+      if (typeof args.limit === 'number' && args.limit > 0) a.push('--limit', String(Math.floor(args.limit)))
+      return a
+    }
     default:
       throw new Error(`Unknown tool: ${String(name)}`)
   }

@@ -19,6 +19,7 @@ from pipe_client import (
     SkydiveBridgeClient,
 )
 from task_runner import run_agent_task
+from task_store import list_recent_tasks, snapshot_high_water
 from voice_audio import list_audio_devices, speak_to_skydive
 
 
@@ -59,6 +60,16 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=5,
         help="Minimum remaining weekly limit %% required to auto-click 'Continue' (default: 5)",
+    )
+    sp_run.add_argument(
+        "--return-reply",
+        action="store_true",
+        help="Tag prompt with a random end-marker so Skydive writes the concise result into task title, then extract verified replyText read-only from primary.sqlite3",
+    )
+    sp_run.add_argument(
+        "--no-task-store",
+        action="store_true",
+        help="Skip read-only lookup against local Skydive primary.sqlite3 task store",
     )
     sp_run.add_argument("--reopen-on-complete", action="store_true", help="Submit with Ctrl+Enter to reopen on completion")
     sp_run.add_argument("--capture-after", action="store_true", help="Capture final top-pill verification screenshot after completion")
@@ -137,6 +148,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp_wait.add_argument("--poll-ms", type=int, default=500)
 
     sub.add_parser("list-audio", help="List audio devices, virtual cable status, and local 0-quota STT engines")
+    sp_hist = sub.add_parser(
+        "history",
+        help="0-quota read-only lookup of recent official Skydive tasks from local primary.sqlite3 (no UIA/UAC needed)",
+    )
+    sp_hist.add_argument("--limit", type=int, default=10, help="Maximum recent tasks to return (default: 10)")
+    sp_hist.add_argument("--db-path", default=None, help="Optional explicit path to Skydive primary.sqlite3")
     sub.add_parser("bridge-stop", help="Gracefully stop the SkydiveBridge daemon")
     return p
 
@@ -150,8 +167,12 @@ def main(argv: list[str] | None = None) -> int:
             info = list_audio_devices()
             info["localStt"] = detect_available_stt_engines()
             return _emit(info)
+        if args.cmd == "history":
+            return _emit(list_recent_tasks(limit=args.limit, db_path=args.db_path), exit_on_error=False)
         if args.cmd == "status":
-            return _emit(client.status(include_tree=args.include_tree, capture_screenshot=args.screenshot), exit_on_error=False)
+            st = client.status(include_tree=args.include_tree, capture_screenshot=args.screenshot)
+            st["taskStore"] = snapshot_high_water(skydive_pid=st.get("skydivePid") if isinstance(st, dict) else None)
+            return _emit(st, exit_on_error=False)
         if args.cmd == "open":
             return _emit(client.open())
         if args.cmd == "run-task":
@@ -165,6 +186,8 @@ def main(argv: list[str] | None = None) -> int:
                     stop_if_busy=args.stop_if_busy,
                     auto_continue_usage_pause=not args.no_auto_continue_usage_pause,
                     min_weekly_limit_pct=args.min_weekly_limit_pct,
+                    return_reply=args.return_reply,
+                    read_task_store=not args.no_task_store,
                     reopen_on_complete=args.reopen_on_complete,
                     capture_after=args.capture_after,
                 )
