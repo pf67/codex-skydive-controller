@@ -254,6 +254,64 @@ class TestAgentTaskRunner(unittest.TestCase):
         self.assertEqual(res["weeklyLimitLeftPct"], 3)
         fake.continue_prompt.assert_not_called()
 
+    def test_run_task_retries_once_and_recovers_on_connection_error(self) -> None:
+        fake = MagicMock()
+        fake.status.return_value = {"ok": True, "bridgeRunning": True, "state": "idle"}
+        fake.send_text.return_value = {"ok": True, "state": "running", "inputMethod": "uia_value_pattern", "submitMethod": "enter"}
+        fake.wait_idle.side_effect = [
+            {
+                "ok": True,
+                "state": "connection_error",
+                "timedOut": False,
+                "workingTitle": "Couldn't connect to Skydive",
+                "controls": {"Action": {"name": "Retry"}},
+            },
+            {
+                "ok": True,
+                "state": "idle",
+                "timedOut": False,
+                "workingTitle": "",
+            },
+        ]
+        fake.retry_prompt.return_value = {"ok": True, "retried": True, "actionName": "Retry", "method": "uia_invoke", "state": "running"}
+
+        res = task_runner.run_agent_task(fake, text="测试", timeout_sec=30)
+        self.assertTrue(res["ok"])
+        self.assertFalse(res["connectionError"])
+        self.assertEqual(res["connectionRetryCount"], 1)
+        fake.retry_prompt.assert_called_once()
+        fake.stop.assert_not_called()
+
+    def test_run_task_fails_fast_and_stops_on_persistent_connection_error(self) -> None:
+        fake = MagicMock()
+        fake.status.return_value = {"ok": True, "bridgeRunning": True, "state": "idle"}
+        fake.send_text.return_value = {"ok": True, "state": "running", "inputMethod": "uia_value_pattern", "submitMethod": "enter"}
+        fake.wait_idle.return_value = {
+            "ok": True,
+            "state": "connection_error",
+            "timedOut": False,
+            "workingTitle": "Couldn't connect to Skydive",
+            "controls": {"Action": {"name": "Retry"}},
+        }
+        fake.retry_prompt.return_value = {
+            "ok": True,
+            "retried": True,
+            "actionName": "Retry",
+            "method": "uia_invoke",
+            "state": "connection_error",
+            "workingTitle": "Couldn't connect to Skydive",
+        }
+        fake.stop.return_value = {"ok": True, "state": "idle", "stopped": True}
+
+        res = task_runner.run_agent_task(fake, text="测试", timeout_sec=60)
+        self.assertFalse(res["ok"])
+        self.assertTrue(res["connectionError"])
+        self.assertFalse(res["timedOut"])
+        self.assertTrue(res["autoStopped"])
+        self.assertIn("UWP loopback", res["error"])
+        fake.retry_prompt.assert_called_once()
+        fake.stop.assert_called_once_with(hide=False)
+
 
 class TestCliAndMcp(unittest.TestCase):
     def test_cli_list_audio_includes_local_stt(self) -> None:

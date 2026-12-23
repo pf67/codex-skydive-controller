@@ -252,6 +252,9 @@ class SkydiveBridgeClient:
     def continue_prompt(self) -> Dict[str, Any]:
         return self._call_raw({"command": "continue_prompt"})
 
+    def retry_prompt(self) -> Dict[str, Any]:
+        return self._call_raw({"command": "retry_prompt"})
+
     def wait_idle(self, timeout_ms: int = 120000, poll_ms: int = 500) -> Dict[str, Any]:
         return self._call_raw({"command": "wait_idle", "timeoutMs": int(timeout_ms), "pollMs": int(poll_ms)})
 

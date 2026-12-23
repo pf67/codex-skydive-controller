@@ -800,7 +800,7 @@ namespace Airi.SkydiveBridge
                 {
                     if (!snap.KeyControls.ContainsKey("Reasoning")) snap.KeyControls["Reasoning"] = n;
                 }
-                else if ((id == "Action" || (n.ControlType == 50000 && IsSafeContinueButtonName(nm))) && !n.Offscreen && n.Width > 0)
+                else if ((id == "Action" || (n.ControlType == 50000 && (IsSafeContinueButtonName(nm) || IsSafeRetryButtonName(nm)))) && !n.Offscreen && n.Width > 0)
                 {
                     if (!snap.KeyControls.ContainsKey("Action")) snap.KeyControls["Action"] = n;
                 }
@@ -832,6 +832,14 @@ namespace Airi.SkydiveBridge
                      (snap.KeyControls.ContainsKey("ExpandVoice") && !snap.KeyControls["ExpandVoice"].Offscreen && snap.KeyControls["ExpandVoice"].Width > 0))
             {
                 snap.State = "voice_listening";
+            }
+            else if (IsConnectionErrorTitle(snap.WorkingTitle) ||
+                     (snap.KeyControls.ContainsKey("Action") && !snap.KeyControls["Action"].Offscreen && snap.KeyControls["Action"].Width > 0 &&
+                      IsSafeRetryButtonName(snap.KeyControls["Action"].Name)))
+            {
+                // Skydive keeps the Stop (square) button visible while displaying "Couldn't connect to Skydive [Retry]";
+                // classify this BEFORE the Stop-visible "running" check so wait_idle exits immediately instead of hanging.
+                snap.State = "connection_error";
             }
             else if (snap.KeyControls.ContainsKey("Stop") && !snap.KeyControls["Stop"].Offscreen && snap.KeyControls["Stop"].Width > 0)
             {
@@ -879,6 +887,25 @@ namespace Airi.SkydiveBridge
             return string.Equals(trimmed, "Continue", StringComparison.OrdinalIgnoreCase) ||
                    string.Equals(trimmed, "Resume", StringComparison.OrdinalIgnoreCase) ||
                    string.Equals(trimmed, "继续", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsConnectionErrorTitle(string title)
+        {
+            if (string.IsNullOrEmpty(title)) return false;
+            return title.IndexOf("Couldn't connect", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   title.IndexOf("Could not connect", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   title.IndexOf("connection lost", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   title.IndexOf("unable to connect", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   title.IndexOf("无法连接", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        private static bool IsSafeRetryButtonName(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return false;
+            string trimmed = name.Trim();
+            return string.Equals(trimmed, "Retry", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(trimmed, "Try again", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(trimmed, "重试", StringComparison.OrdinalIgnoreCase);
         }
 
         public string CapturePillScreenshot(SkydiveSnapshot snap)
@@ -1314,6 +1341,49 @@ namespace Airi.SkydiveBridge
             return res;
         }
 
+        public Dictionary<string, object> RetryPrompt()
+        {
+            SkydiveSnapshot snap = Inspect();
+            if (snap.SkydivePid == 0)
+            {
+                return ErrorResult("Skydive is not running.");
+            }
+            if (!snap.KeyControls.ContainsKey("Action"))
+            {
+                var noBtn = BuildStatusDict(snap, false, false);
+                noBtn["retried"] = false;
+                noBtn["method"] = "no_action_button";
+                return noBtn;
+            }
+
+            UiNodeInfo actionBtn = snap.KeyControls["Action"];
+            string actionName = actionBtn.Name ?? "";
+            if (!IsSafeRetryButtonName(actionName))
+            {
+                var blocked = BuildStatusDict(snap, false, false);
+                blocked["retried"] = false;
+                blocked["actionName"] = actionName;
+                blocked["method"] = "blocked_non_retry_action";
+                return blocked;
+            }
+
+            string method = "none";
+            bool acted = TryInvokeOrClick(actionBtn, out method);
+
+            for (int i = 0; i < 12; i++)
+            {
+                Thread.Sleep(220);
+                snap = Inspect();
+                if (snap.State != "connection_error") break;
+            }
+
+            var res = BuildStatusDict(snap, false, false);
+            res["retried"] = acted;
+            res["actionName"] = actionName;
+            res["method"] = method;
+            return res;
+        }
+
         public Dictionary<string, object> WaitUntilIdle(int timeoutMs, int pollMs)
         {
             if (timeoutMs < 500) timeoutMs = 500;
@@ -1552,6 +1622,8 @@ namespace Airi.SkydiveBridge
                 }
                 case "continue_prompt":
                     return ctrl.ContinuePrompt();
+                case "retry_prompt":
+                    return ctrl.RetryPrompt();
                 case "wait_idle":
                 {
                     int timeoutMs = req.ContainsKey("timeoutMs") ? Convert.ToInt32(req["timeoutMs"]) : 120000;
