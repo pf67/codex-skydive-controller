@@ -18,6 +18,7 @@ from pipe_client import (
     BridgeNotRunningError,
     SkydiveBridgeClient,
 )
+from task_runner import run_agent_task
 from voice_audio import list_audio_devices, speak_to_skydive
 
 
@@ -39,12 +40,25 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("open", help="Launch or expand/focus Skydive composer")
 
-    sp_text = sub.add_parser("send-text", help="Type and optionally submit a text command to Skydive (recommended, minimal quota)")
+    sp_run = sub.add_parser(
+        "run-task",
+        help="PRIMARY Agent entrypoint: bounded text task with pre-flight busy/voice-leak guard + guaranteed auto-stop on timeout",
+    )
+    sp_run.add_argument("--text", required=True, help="Concise, self-contained task instruction with clear stop condition")
+    sp_run.add_argument("--timeout-sec", type=float, default=60.0, help="Hard runtime budget in seconds (default: 60)")
+    sp_run.add_argument("--poll-ms", type=int, default=500, help="Status poll interval in ms (default: 500)")
+    sp_run.add_argument("--no-auto-stop", action="store_true", help="Do NOT auto-click Stop Skydive if timeout is reached (not recommended)")
+    sp_run.add_argument("--stop-if-busy", action="store_true", help="Stop an existing running task before submitting the new one")
+    sp_run.add_argument("--reopen-on-complete", action="store_true", help="Submit with Ctrl+Enter to reopen on completion")
+    sp_run.add_argument("--capture-after", action="store_true", help="Capture final top-pill verification screenshot after completion")
+
+    sp_text = sub.add_parser("send-text", help="Low-level text send (for autonomous agents, prefer run-task)")
     sp_text.add_argument("--text", required=True, help="Text instruction to send to Skydive")
     sp_text.add_argument("--no-submit", action="store_true", help="Fill draft without pressing Enter")
     sp_text.add_argument("--reopen-on-complete", action="store_true", help="Submit with Ctrl+Enter to reopen on completion")
     sp_text.add_argument("--keep-existing", action="store_true", help="Append instead of clearing existing draft")
     sp_text.add_argument("--wait-sec", type=float, default=0.0, help="Optionally wait up to N seconds for task completion")
+    sp_text.add_argument("--auto-stop-on-timeout", action="store_true", help="Automatically click Stop Skydive if --wait-sec times out")
 
     sp_listen = sub.add_parser(
         "listen-send",
@@ -127,6 +141,19 @@ def main(argv: list[str] | None = None) -> int:
             return _emit(client.status(include_tree=args.include_tree, capture_screenshot=args.screenshot), exit_on_error=False)
         if args.cmd == "open":
             return _emit(client.open())
+        if args.cmd == "run-task":
+            return _emit(
+                run_agent_task(
+                    client=client,
+                    text=args.text,
+                    timeout_sec=args.timeout_sec,
+                    poll_ms=args.poll_ms,
+                    auto_stop_on_timeout=not args.no_auto_stop,
+                    stop_if_busy=args.stop_if_busy,
+                    reopen_on_complete=args.reopen_on_complete,
+                    capture_after=args.capture_after,
+                )
+            )
         if args.cmd == "send-text":
             res = client.send_text(
                 text=args.text,
@@ -135,7 +162,11 @@ def main(argv: list[str] | None = None) -> int:
                 clear_existing=not args.keep_existing,
             )
             if res.get("ok") and not args.no_submit and args.wait_sec > 0:
-                res["waitResult"] = client.wait_idle(timeout_ms=int(args.wait_sec * 1000))
+                wr = client.wait_idle(timeout_ms=int(args.wait_sec * 1000))
+                res["waitResult"] = wr
+                if wr.get("timedOut") and args.auto_stop_on_timeout:
+                    res["autoStopResult"] = client.stop(hide=False)
+                    res["autoStopped"] = True
             return _emit(res)
         if args.cmd == "listen-send":
             res = listen_and_send_to_skydive(

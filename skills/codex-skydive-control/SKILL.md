@@ -1,72 +1,64 @@
 ---
 name: codex-skydive-control
 description: >-
-  Control OpenAI Codex Skydive ("Control computer" floating WinUI 3 overlay on Windows) via
-  low-quota text input, 0-quota local-STT voice input (`listen-send`), or guarded native
-  Realtime microphone control using the whitelisted local UIA Bridge. Works from any
+  Autonomously orchestrate OpenAI Codex Skydive ("Control computer" WinUI 3 overlay on Windows)
+  with strict zero-quota-waste guardrails (`skydive_run_task` / `run-task`). Works from any
   Antigravity desktop session, `agy` CLI process, subagent, Codex, or Orca bot via MCP tools
   (`codex_skydive.*`) or the portable Skill CLI helper (`scripts/invoke-skydive.ps1`).
-  Use whenever the user asks to operate, send text/voice commands to, monitor, or stop Codex Skydive.
+  Use whenever an agent needs to delegate native Windows GUI actions to Codex Skydive, monitor
+  its progress, or stop it safely without wasting Codex weekly limit.
 ---
 
-# Codex Skydive Control Runbook
+# Codex Skydive Autonomous Control Runbook (Zero-Waste Agent Mode)
 
-## 0. CRITICAL QUOTA RULE (Read First!)
-- **NEVER leave Skydive's native microphone (`Listening`) open!**
-  Skydive's native `Mic` button (`Speak to Skydive, Share your screen`) opens a live **OpenAI Realtime Multimodal Voice + Continuous Screen Sharing** session that **drains Codex Weekly Limit every second**, even while sitting idle in `Listening`.
-- **Always prefer**:
-  1. **`skydive_send_text` (`send-text`)** whenever the instruction is already text (minimal quota: Skydive only runs for the seconds needed to perform the task).
-  2. **`skydive_listen_and_send` (`listen-send`)** for voice input: records microphone with local VAD (or reads an audio file) and transcribes **100% locally offline (`faster_whisper` / `whisper` / `funasr` / `windows_sapi`) with ZERO Codex quota**, then dispatches the text via `send-text`!
-- **`skydive_voice_control(start)` and `skydive_speak_command` are quota-guarded**: they refuse by default unless the user explicitly asks for OpenAI's native Realtime Voice mode (`allow_realtime_quota: true`), and `speak` always auto-stops the mic in a `finally` block!
+## 0. Agent Quota-Conservation Rules (Mandatory!)
 
-## 1. How to Call (MCP First, Universal CLI Fallback)
+1. **0-Quota Local Tools First**: NEVER delegate work to Skydive that you can perform directly via local shell/file/git/browser tools (`run_command`, `read_file`, `edit_file`, `browser`, etc.). Reserve Skydive strictly for native Windows desktop GUI actions that require clicking/operating third-party desktop apps.
+2. **Always Use Text Mode via `skydive_run_task` (`run-task`)**:
+   - **NEVER open Skydive's native microphone (`Listening` / `Speak to Skydive, Share your screen`)** for agent automation — it streams live audio + continuous desktop screenshots to OpenAI Realtime and drains Codex Weekly Limit every single second!
+   - Always prefer **`skydive_run_task`** (`invoke-skydive.ps1 run-task --text "..." --timeout-sec 60`), which automatically enforces:
+     - Pre-flight leak check (auto-stops Skydive if accidentally left in `voice_listening`).
+     - Busy protection (refuses duplicate overlapping submissions by default).
+     - Native UIA `ValuePattern` text submission (never touches `Mic`).
+     - Hard time budget (`timeout_sec`, default `60s`) with **`auto_stop_on_timeout: true`** so a stuck or looping Skydive run is immediately stopped instead of burning quota unattended.
+3. **One-Shot Bounded Prompts**: Combine related GUI actions into **one concise, self-contained instruction with an explicit stop condition** (e.g., `"打开微信并把窗口置顶，完成后立即停止，不要发送任何消息"`). Avoid multi-turn back-and-forth chatter.
+4. **Never Retry Blindly**: If `skydive_run_task` times out and auto-stops, inspect `timeline` and desktop state (`status --screenshot`) before deciding whether to re-dispatch.
+
+## 1. How to Invoke (MCP First, Universal CLI Fallback)
 
 1. **Preferred — MCP Server `codex_skydive`** (auto-loaded via global plugin `codex-skydive-controller`):
+   - **`skydive_run_task`** (**Primary Agent Entrypoint**): `{ text, timeout_sec=60, auto_stop_on_timeout=true, stop_if_busy=false, capture_after=false }`
    - `skydive_status` (`include_tree`, `capture_screenshot`)
-   - `skydive_open`
-   - `skydive_send_text` (`text`, `submit`, `reopen_on_complete`, `clear_existing`, `wait_sec`)
-   - `skydive_listen_and_send` (**0-quota local voice**: `audio_file`, `input_device`, `language`, `stt_engine`, `stt_model`, `submit`, `wait_sec`)
-   - `skydive_voice_control` (`action`: `stop` always allowed; `start`/`toggle`/`expand` require `allow_realtime_quota: true`)
-   - `skydive_speak_command` (requires `allow_realtime_quota: true`; auto-closes mic after playback)
    - `skydive_stop` (`hide`)
-   - `skydive_list_audio` (lists audio devices, VB-Cable readiness, and local 0-quota STT engines)
-2. **Universal CLI Fallback** (works in `agy` headless mode, subagents without MCP, Codex, or Orca from any working directory):
+   - `skydive_send_text` (low-level text send; supports `submit: false` for dry-run draft staging)
+   - `skydive_open`
+   - `skydive_listen_and_send` (human voice via 0-quota local VAD + offline STT → `send-text`)
+   - `skydive_list_audio`
+   - `skydive_voice_control` / `skydive_speak_command` (quota-guarded; blocked unless explicit `allow_realtime_quota: true`)
+
+2. **Universal CLI Fallback** (works in `agy` headless mode, subagents without MCP, Codex, or Orca from ANY working directory):
    ```powershell
-   & "$env:USERPROFILE\.agents\skills\codex-skydive-control\scripts\invoke-skydive.ps1" <subcommand> [args...]
+   & "$env:USERPROFILE\.agents\skills\codex-skydive-control\scripts\invoke-skydive.ps1" run-task --text "打开谷歌浏览器，激活窗口后立即停止" --timeout-sec 45
    ```
 
-## 2. Standard Execution Flow
+## 2. Standard Autonomous Execution Flow
 
-### Step 1: Check Bridge & Skydive Status
+### Step 1: Check Readiness (0 Quota)
 ```powershell
-& "$env:USERPROFILE\.agents\skills\codex-skydive-control\scripts\invoke-skydive.ps1" status --screenshot
+& "$env:USERPROFILE\.agents\skills\codex-skydive-control\scripts\invoke-skydive.ps1" status
 ```
 - If `bridgeRunning: false`: ask the user to approve one UAC click via:
   ```powershell
   & "$env:USERPROFILE\.agents\skills\codex-skydive-control\scripts\invoke-skydive.ps1" start-bridge
   ```
-- If `state == "voice_listening"` unexpectedly, immediately stop it (`skydive_stop` / `voice --action stop`) so it doesn't burn weekly quota!
+- If `state == "voice_listening"` unexpectedly: immediately call `skydive_stop` (`invoke-skydive.ps1 stop`)!
 
-### Step 2: Text Command (Default & Lowest Quota)
+### Step 2: Execute Bounded Desktop Task (`skydive_run_task` / `run-task`)
 ```powershell
-& "$env:USERPROFILE\.agents\skills\codex-skydive-control\scripts\invoke-skydive.ps1" send-text --text "打开谷歌浏览器" --wait-sec 45
+& "$env:USERPROFILE\.agents\skills\codex-skydive-control\scripts\invoke-skydive.ps1" run-task --text "<清晰、带明确停止条件的指令>" --timeout-sec 60 --capture-after
 ```
-- Pass `--no-submit` (`submit: false`) to stage a draft without executing.
+- Inspect returned JSON: `completed`, `timedOut`, `autoStopped`, `elapsedMs`, `timeline`, `finalState`, `usageNotice`.
+- Verify the real desktop side-effect independently (e.g. process/window/file check) before reporting success.
 
-### Step 3: 0-Quota Local Voice Command (`listen-send`)
-```powershell
-# Live microphone with local VAD -> local offline STT -> send-text (0 quota while listening!)
-& "$env:USERPROFILE\.agents\skills\codex-skydive-control\scripts\invoke-skydive.ps1" listen-send --language zh-CN --wait-sec 45
-
-# Or transcribe an existing audio file locally -> send-text
-& "$env:USERPROFILE\.agents\skills\codex-skydive-control\scripts\invoke-skydive.ps1" listen-send --audio-file path\to\cmd.wav --no-submit
-```
-- Check `list-audio` to see available local STT engines (`faster_whisper` recommended for CN/EN accuracy: `pip install faster-whisper`; `windows_sapi` works with zero extra installs).
-
-### Step 4: Native Realtime Voice (Explicit Opt-In Only)
-Only if the user explicitly asks to open Skydive's built-in Realtime Voice+Screen session:
-```powershell
-& "$env:USERPROFILE\.agents\skills\codex-skydive-control\scripts\invoke-skydive.ps1" voice --action start --allow-realtime-quota
-# ALWAYS stop promptly once finished:
-& "$env:USERPROFILE\.agents\skills\codex-skydive-control\scripts\invoke-skydive.ps1" voice --action stop
-```
+### Step 3: Emergency Stop
+Call `skydive_stop` (`invoke-skydive.ps1 stop` or `stop --hide`) at any time to immediately halt Skydive.

@@ -39,9 +39,14 @@ flowchart LR
 ### 核心特性
 - **零 SDK 秒编译**：基于 Windows 内置 `.NET Framework 4.x csc.exe` 编译约 36 KB 单文件 `SkydiveBridge.exe`，无需 .NET SDK。
 - **精准文本通道（`send-text`）**：自动展开聚焦 `TaskText`，优先走原生 UIA `ValuePattern.SetValue` 写入中英文并 100% 回读验真（失败自动回退剪贴板备份还原粘贴），支持 `--no-submit` 防误发草稿、`Enter` / `Ctrl+Enter` 提交及 `--wait-sec` 任务完成轮询。
+- **Agent 零浪费一站式调度器（`run-task` / MCP `skydive_run_task`）**：专为 AI Agent 自主操控 Skydive 打造，自动落实 4 道防浪费护栏：
+  1. 前置自动掐断任何误残留的 `voice_listening` 实时语音流；
+  2. 前置忙检：Skydive 已在运行时默认拒发（`busy: true`），避免重复派发叠加计费；
+  3. 仅走原生 UIA `ValuePattern` 文本提交，绝不触碰烧额度的原生语音模式；
+  4. 强制时长预算（`--timeout-sec`，默认 `60s`）+ **默认 `auto_stop_on_timeout=True`**，一旦 Skydive 卡死或循环超时立刻强点 `Stop Skydive` 止损！
 - **零额度本地语音通道（`listen-send`）**：本机麦克风 RMS VAD 自动起停录音（或直接传入音频文件）→ 100% 本机离线转文字（支持 `faster-whisper` GPU/CPU、`whisper`、`funasr` 及零依赖内置 Windows SAPI）→ 自动走 `send-text` 提交，监听阶段 **0 Codex 额度消耗**。
 - **原生 Realtime 语音防烧额度护栏（`voice` / `speak`）**：开启 Skydive 原生麦克风需显式传 `--allow-realtime-quota`（`allow_realtime_quota: true`）防止误烧周额度；`speak` 播完默认在 `try/finally` 中自动点击 `Stop Skydive` 彻底关麦。
-- **全局 Skill + MCP Server**：`install.ps1` 一键安装至 `~/.gemini/config/plugins/codex-skydive-controller` 与 `~/.agents/skills/codex-skydive-control`（并建立 `~/.gemini/config/skills/` Junction），暴露 8 个 MCP 工具，让 Antigravity 桌面端、`agy` CLI、子 Agent 以及 Codex / Orca 全部可直接调用。
+- **全局 Skill + MCP Server**：`install.ps1` 一键安装至 `~/.gemini/config/plugins/codex-skydive-controller` 与 `~/.agents/skills/codex-skydive-control`（并建立 `~/.gemini/config/skills/` Junction），暴露 9 个 MCP 工具（首选 `skydive_run_task`），让 Antigravity 桌面端、`agy` CLI、子 Agent 以及 Codex / Orca 全部可直接调用。
 
 ---
 
@@ -65,12 +70,12 @@ pip install -r python/requirements.txt
 # 查看状态、UIA 连通性与顶栏截图
 python .\python\skydive_cli.py status --screenshot
 
+# 【Agent 自主调度首选】限时执行 + 忙检 + 残麦自动清理 + 超时自动急停止损
+python .\python\skydive_cli.py run-task --text "打开谷歌浏览器，激活窗口后立即停止" --timeout-sec 45
+
 # 安全草稿测试（仅写入不提交）+ 急停清空
 python .\python\skydive_cli.py send-text --text "联调测试：Hello Skydive" --no-submit
 python .\python\skydive_cli.py stop
-
-# 下发真实任务并等待执行完成
-python .\python\skydive_cli.py send-text --text "打开谷歌浏览器" --wait-sec 45
 
 # 【推荐】零额度本地语音转文字 -> 自动走 send-text 下发（监听 0 消耗！）
 python .\python\skydive_cli.py listen-send --language zh-CN --wait-sec 45

@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "python"))
 
 import local_stt  # noqa: E402
+import task_runner  # noqa: E402
 import voice_audio  # noqa: E402
 
 
@@ -139,6 +140,50 @@ class TestVoiceAudioAndQuotaGuards(unittest.TestCase):
         fake_client.wait_idle.assert_called_once_with(timeout_ms=15000)
 
 
+class TestAgentTaskRunner(unittest.TestCase):
+    def test_run_task_auto_stops_on_timeout(self) -> None:
+        fake = MagicMock()
+        fake.status.return_value = {"ok": True, "bridgeRunning": True, "state": "idle"}
+        fake.send_text.return_value = {"ok": True, "state": "running", "inputMethod": "uia_value_pattern", "submitMethod": "enter"}
+        fake.wait_idle.return_value = {"ok": True, "state": "running", "timedOut": True, "timeline": [{"elapsedMs": 500, "state": "running", "workingTitle": "Working"}]}
+        fake.stop.return_value = {"ok": True, "state": "idle", "stopped": True}
+
+        res = task_runner.run_agent_task(fake, text="打开记事本", timeout_sec=12)
+        self.assertFalse(res["ok"])
+        self.assertTrue(res["timedOut"])
+        self.assertTrue(res["autoStopped"])
+        self.assertEqual(res["finalState"], "idle")
+        fake.stop.assert_called_once_with(hide=False)
+        fake.voice_control.assert_not_called()
+
+    def test_run_task_refuses_when_already_running(self) -> None:
+        fake = MagicMock()
+        fake.status.return_value = {"ok": True, "bridgeRunning": True, "state": "running", "workingTitle": "Working"}
+
+        res = task_runner.run_agent_task(fake, text="新任务", timeout_sec=30, stop_if_busy=False)
+        self.assertFalse(res["ok"])
+        self.assertTrue(res.get("busy"))
+        fake.send_text.assert_not_called()
+
+    def test_run_task_kills_leaked_voice_listening_before_running(self) -> None:
+        fake = MagicMock()
+        fake.status.side_effect = [
+            {"ok": True, "bridgeRunning": True, "state": "voice_listening", "workingTitle": "Listening"},
+            {"ok": True, "bridgeRunning": True, "state": "idle", "workingTitle": ""},
+        ]
+        fake.stop.return_value = {"ok": True, "state": "idle"}
+        fake.send_text.return_value = {"ok": True, "state": "running", "inputMethod": "uia_value_pattern", "submitMethod": "enter"}
+        fake.wait_idle.return_value = {"ok": True, "state": "idle", "timedOut": False, "timeline": [{"elapsedMs": 3000, "state": "idle", "workingTitle": ""}]}
+
+        res = task_runner.run_agent_task(fake, text="打开计算器，完成后立即停止", timeout_sec=30)
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["completed"])
+        self.assertTrue(res["leakedVoiceStopped"])
+        self.assertFalse(res["autoStopped"])
+        fake.stop.assert_called_once_with(hide=False)
+        fake.send_text.assert_called_once()
+
+
 class TestCliAndMcp(unittest.TestCase):
     def test_cli_list_audio_includes_local_stt(self) -> None:
         out = subprocess.check_output(
@@ -196,6 +241,7 @@ class TestCliAndMcp(unittest.TestCase):
         self.assertEqual(
             tool_names,
             [
+                "skydive_run_task",
                 "skydive_status",
                 "skydive_open",
                 "skydive_send_text",

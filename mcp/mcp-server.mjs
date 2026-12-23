@@ -10,10 +10,41 @@ const PYTHON_BIN = process.env.SKYDIVE_BRIDGE_PYTHON || 'python'
 
 const SERVER_INFO = {
   name: 'codex_skydive',
-  version: '1.1.0',
+  version: '1.2.0',
 }
 
 const TOOL_DEFINITIONS = [
+  {
+    name: 'skydive_run_task',
+    description: '【Agent 自主操控 Skydive 首选入口 · 零无谓额度消耗】一站式安全下发并管控一个限时文本任务：自动前置巡检（若残留 voice_listening 立即掐断、若已在运行默认拒发防重复扣费）→ 原生 UIA ValuePattern 写入并提交（绝不触碰烧额度的语音模式）→ 轮询等待完成 → 超时自动强点 Stop Skydive 防止失控空跑烧周额度。仅用于本地 CLI/文件/浏览器工具无法替代的 Windows GUI 任务，请把需求写成清晰、有明确停止条件的一句话指令。',
+    inputSchema: {
+      type: 'object',
+      required: ['text'],
+      additionalProperties: false,
+      properties: {
+        text: {
+          type: 'string',
+          description: '清晰、一步到位、带明确完成边界的文本指令（避免多轮碎聊浪费额度）。',
+        },
+        timeout_sec: {
+          type: 'number',
+          description: '硬性最长运行秒数预算（默认 60 秒）；超时后默认自动调用 Stop Skydive 止损。',
+        },
+        auto_stop_on_timeout: {
+          type: 'boolean',
+          description: '超时后是否自动停止 Skydive 防止空跑烧额度，默认 true。',
+        },
+        stop_if_busy: {
+          type: 'boolean',
+          description: '若 Skydive 当前已有任务在运行，是否先停止旧任务再下发，默认 false（默认拒发防打架/重复计费）。',
+        },
+        capture_after: {
+          type: 'boolean',
+          description: '完成后是否截取顶栏核验截图，默认 false。',
+        },
+      },
+    },
+  },
   {
     name: 'skydive_status',
     description: '查询本机 Codex SkydiveBridge 守护进程与 Skydive.exe 悬浮条实时状态、UIA 可访问性、当前任务标题 (workingTitle)、草稿文本与控件坐标；可选截取顶栏截图用于视觉核验。',
@@ -282,6 +313,16 @@ function runCli(cliArgs, timeoutMs = 150000) {
 
 function buildCliArgsForTool(name, args) {
   switch (name) {
+    case 'skydive_run_task': {
+      if (typeof args.text !== 'string' || !args.text.length)
+        throw new Error('Parameter "text" must be a non-empty string.')
+      const a = ['run-task', '--text', args.text]
+      if (typeof args.timeout_sec === 'number' && args.timeout_sec > 0) a.push('--timeout-sec', String(args.timeout_sec))
+      if (args.auto_stop_on_timeout === false) a.push('--no-auto-stop')
+      if (args.stop_if_busy) a.push('--stop-if-busy')
+      if (args.capture_after) a.push('--capture-after')
+      return a
+    }
     case 'skydive_status': {
       const a = ['status']
       if (args.include_tree) a.push('--include-tree')

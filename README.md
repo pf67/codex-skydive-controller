@@ -39,9 +39,14 @@ flowchart LR
 ### Features
 - **Zero-SDK C# Build**: Compiles `SkydiveBridge.exe` (~36 KB) using Windows built-in `.NET Framework 4.x csc.exe` — no .NET SDK or NuGet needed.
 - **Native Text Input (`send-text`)**: Expands Skydive, writes Unicode/CJK directly via UIA `ValuePattern.SetValue` (with clipboard backup/restore fallback), supports `--no-submit` dry-run drafting, `Enter` or `Ctrl+Enter` (`--reopen-on-complete`), and `--wait-sec` live status polling (`WorkingTitle` timeline).
+- **Agent-First Zero-Waste Runner (`run-task` / `skydive_run_task`)**: Built specifically for autonomous AI Agents to drive Skydive with **zero wasted Codex Weekly Limit**:
+  1. Auto-halts any leaked `voice_listening` session before starting;
+  2. Refuses duplicate overlapping runs when Skydive is already `running` (`busy: true`);
+  3. Dispatches concise text directly via UIA `ValuePattern` (never opens quota-burning Realtime Voice);
+  4. Enforces a hard execution budget (`--timeout-sec`, default `60s`) with **`auto_stop_on_timeout=True` by default** — automatically clicking `Stop Skydive` if a task stalls or loops!
 - **0-Quota Local Voice Input (`listen-send`)**: Records local mic with RMS VAD (or reads an audio file), transcribes **100% locally offline** (`faster-whisper` GPU/CPU, `whisper`, `funasr`, or zero-install built-in Windows SAPI), and dispatches via `send-text` — **zero Codex weekly quota spent while listening or pausing**.
 - **Anti-Burn Guardrails on Native Realtime Voice (`voice` / `speak`)**: Opening Skydive's native Realtime Voice+Screen mic requires explicit `--allow-realtime-quota` (`allow_realtime_quota: true`) opt-in; `speak` defaults to `stop_mic_after=True` inside a `try/finally` block so Skydive is never left dangling in `Listening`.
-- **MCP Server + Universal Skill**: Exposes 8 MCP tools (`skydive_status`, `skydive_open`, `skydive_send_text`, `skydive_listen_and_send`, `skydive_voice_control`, `skydive_speak_command`, `skydive_stop`, `skydive_list_audio`) and installs a global deduplicated Skill discoverable by Antigravity Desktop, `agy` CLI, subagents, Codex, and Orca.
+- **MCP Server + Universal Skill**: Exposes 9 MCP tools (led by `skydive_run_task`) and installs a global deduplicated Skill discoverable by Antigravity Desktop, `agy` CLI, subagents, Codex, and Orca.
 
 ---
 
@@ -72,12 +77,12 @@ pip install -r python/requirements.txt
 # Inspect Bridge, UIA accessibility, controls & top-bar screenshot
 python .\python\skydive_cli.py status --screenshot
 
+# PRIMARY Agent Command: bounded execution with pre-flight busy/voice-leak check + auto-stop on timeout
+python .\python\skydive_cli.py run-task --text "Open Google Chrome and stop immediately once focused" --timeout-sec 45
+
 # Safe dry-run draft (writes text without submitting)
 python .\python\skydive_cli.py send-text --text "Hello Skydive!" --no-submit
 python .\python\skydive_cli.py stop
-
-# Execute a real task and wait for completion
-python .\python\skydive_cli.py send-text --text "Open Google Chrome" --wait-sec 45
 
 # 0-quota local voice input (local mic VAD -> local offline STT -> send-text)
 python .\python\skydive_cli.py listen-send --language zh-CN --wait-sec 45
@@ -99,6 +104,7 @@ When registered via `install.ps1` (or `orca bot tools add` pointing to `node <re
 
 | Tool | Purpose |
 | :--- | :--- |
+| `skydive_run_task` | **[Primary Agent Entrypoint · Zero Waste]** Pre-flight busy & voice-leak guard + text submit + hard timeout + guaranteed `auto_stop_on_timeout` |
 | `skydive_status` | Query Bridge/Skydive health, UIA tree, `workingTitle`, `draftText`, control rects, optional PNG screenshot |
 | `skydive_open` | Launch (`chatgpt-desktop.exe --open-skydive`) or focus/expand Skydive |
 | `skydive_send_text` | **[Lowest Quota]** Type and optionally submit a text command (`Enter` / `Ctrl+Enter`) with optional completion wait |
