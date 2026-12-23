@@ -10,7 +10,7 @@ const PYTHON_BIN = process.env.SKYDIVE_BRIDGE_PYTHON || 'python'
 
 const SERVER_INFO = {
   name: 'codex_skydive',
-  version: '1.2.1',
+  version: '1.2.2',
 }
 
 const TOOL_DEFINITIONS = [
@@ -40,7 +40,11 @@ const TOOL_DEFINITIONS = [
         },
         auto_continue_usage_pause: {
           type: 'boolean',
-          description: '若 Skydive 弹出周额度节点暂停提示（Paused · XX% of weekly limit left + Continue 按钮），是否自动点击 Continue 继续，默认 false（默认停下汇报以免越过用户的额度提醒）。',
+          description: '若 Skydive 弹出周额度节点暂停提示（Paused · XX% of weekly limit left + 蓝色 Continue 按钮），是否自动点击白名单 Continue 按钮继续（绝不点击 Upgrade/Buy 等付费按钮），默认 true 以防卡死自动化。',
+        },
+        min_weekly_limit_pct: {
+          type: 'number',
+          description: '自动点击 Continue 所需的剩余周额度下限百分比（默认 5%，低于该值时自动停下汇报）。',
         },
         capture_after: {
           type: 'boolean',
@@ -324,7 +328,8 @@ function buildCliArgsForTool(name, args) {
       if (typeof args.timeout_sec === 'number' && args.timeout_sec > 0) a.push('--timeout-sec', String(args.timeout_sec))
       if (args.auto_stop_on_timeout === false) a.push('--no-auto-stop')
       if (args.stop_if_busy) a.push('--stop-if-busy')
-      if (args.auto_continue_usage_pause) a.push('--auto-continue-usage-pause')
+      if (args.auto_continue_usage_pause === false) a.push('--no-auto-continue-usage-pause')
+      if (typeof args.min_weekly_limit_pct === 'number' && args.min_weekly_limit_pct >= 0) a.push('--min-weekly-limit-pct', String(Math.floor(args.min_weekly_limit_pct)))
       if (args.capture_after) a.push('--capture-after')
       return a
     }

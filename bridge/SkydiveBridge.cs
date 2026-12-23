@@ -800,7 +800,7 @@ namespace Airi.SkydiveBridge
                 {
                     if (!snap.KeyControls.ContainsKey("Reasoning")) snap.KeyControls["Reasoning"] = n;
                 }
-                else if (id == "Action" && !n.Offscreen && n.Width > 0)
+                else if ((id == "Action" || (n.ControlType == 50000 && IsSafeContinueButtonName(nm))) && !n.Offscreen && n.Width > 0)
                 {
                     if (!snap.KeyControls.ContainsKey("Action")) snap.KeyControls["Action"] = n;
                 }
@@ -847,7 +847,7 @@ namespace Airi.SkydiveBridge
             }
             else if (IsUsageNoticeTitle(snap.WorkingTitle) ||
                      (snap.KeyControls.ContainsKey("Action") && !snap.KeyControls["Action"].Offscreen && snap.KeyControls["Action"].Width > 0 &&
-                      snap.KeyControls["Action"].Name.IndexOf("Continue", StringComparison.OrdinalIgnoreCase) >= 0))
+                      IsSafeContinueButtonName(snap.KeyControls["Action"].Name)))
             {
                 snap.State = "paused_usage_prompt";
             }
@@ -870,6 +870,15 @@ namespace Airi.SkydiveBridge
                    title.IndexOf("weekly limit", StringComparison.OrdinalIgnoreCase) >= 0 ||
                    (title.IndexOf("Paused", StringComparison.OrdinalIgnoreCase) >= 0 &&
                     title.IndexOf("limit", StringComparison.OrdinalIgnoreCase) >= 0);
+        }
+
+        private static bool IsSafeContinueButtonName(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return false;
+            string trimmed = name.Trim();
+            return string.Equals(trimmed, "Continue", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(trimmed, "Resume", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(trimmed, "继续", StringComparison.OrdinalIgnoreCase);
         }
 
         public string CapturePillScreenshot(SkydiveSnapshot snap)
@@ -1267,14 +1276,35 @@ namespace Airi.SkydiveBridge
 
             UiNodeInfo actionBtn = snap.KeyControls["Action"];
             string actionName = actionBtn.Name ?? "";
+            if (!IsSafeContinueButtonName(actionName))
+            {
+                var blocked = BuildStatusDict(snap, false, false);
+                blocked["continued"] = false;
+                blocked["actionName"] = actionName;
+                blocked["method"] = "blocked_non_continue_action";
+                return blocked;
+            }
+
             string method = "none";
             bool acted = TryInvokeOrClick(actionBtn, out method);
 
-            for (int i = 0; i < 10; i++)
+            // Wait briefly for Skydive to transition out of paused_usage_prompt into running
+            // (avoid returning on a brief transient idle frame right after clicking Continue).
+            int nonPausedStableCount = 0;
+            for (int i = 0; i < 12; i++)
             {
-                Thread.Sleep(180);
+                Thread.Sleep(200);
                 snap = Inspect();
-                if (snap.State != "paused_usage_prompt") break;
+                if (snap.State == "running") break;
+                if (snap.State != "paused_usage_prompt")
+                {
+                    nonPausedStableCount++;
+                    if (nonPausedStableCount >= 4) break;
+                }
+                else
+                {
+                    nonPausedStableCount = 0;
+                }
             }
 
             var res = BuildStatusDict(snap, false, false);

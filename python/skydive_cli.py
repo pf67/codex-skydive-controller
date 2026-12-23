@@ -50,9 +50,15 @@ def build_parser() -> argparse.ArgumentParser:
     sp_run.add_argument("--no-auto-stop", action="store_true", help="Do NOT auto-click Stop Skydive if timeout is reached (not recommended)")
     sp_run.add_argument("--stop-if-busy", action="store_true", help="Stop an existing running task before submitting the new one")
     sp_run.add_argument(
-        "--auto-continue-usage-pause",
+        "--no-auto-continue-usage-pause",
         action="store_true",
-        help="Explicit opt-in: click Skydive's 'Continue' button if paused on a weekly-limit usage checkpoint",
+        help="Do NOT auto-click Skydive's blue 'Continue' button if paused on a weekly-limit usage checkpoint (default: auto-click when remaining quota >= floor)",
+    )
+    sp_run.add_argument(
+        "--min-weekly-limit-pct",
+        type=int,
+        default=5,
+        help="Minimum remaining weekly limit %% required to auto-click 'Continue' (default: 5)",
     )
     sp_run.add_argument("--reopen-on-complete", action="store_true", help="Submit with Ctrl+Enter to reopen on completion")
     sp_run.add_argument("--capture-after", action="store_true", help="Capture final top-pill verification screenshot after completion")
@@ -157,7 +163,8 @@ def main(argv: list[str] | None = None) -> int:
                     poll_ms=args.poll_ms,
                     auto_stop_on_timeout=not args.no_auto_stop,
                     stop_if_busy=args.stop_if_busy,
-                    auto_continue_usage_pause=args.auto_continue_usage_pause,
+                    auto_continue_usage_pause=not args.no_auto_continue_usage_pause,
+                    min_weekly_limit_pct=args.min_weekly_limit_pct,
                     reopen_on_complete=args.reopen_on_complete,
                     capture_after=args.capture_after,
                 )

@@ -1,13 +1,16 @@
 """Zero-waste Agent-to-Skydive task runner with hard quota-burn guardrails.
 
-Enforces all anti-waste invariants automatically for autonomous agent control:
+Enforces all anti-waste and anti-stall invariants automatically for autonomous agent control:
   1. Never touches Skydive's native Realtime microphone ("Speak to Skydive, Share your screen").
   2. Pre-flight check: if Skydive was accidentally left in `voice_listening`, immediately stops
      it to halt weekly-limit drain before proceeding.
-  3. Usage-checkpoint awareness: if Skydive pauses on OpenAI's weekly-limit checkpoint banner
-     (`Usage, Paused · XX% of weekly limit left` + `Continue`), detects `paused_usage_prompt`
-     immediately instead of polling to timeout, and only clicks `Continue` when the caller
-     explicitly opts in via `auto_continue_usage_pause=True`.
+  3. Automatic blue-'Continue' unblock for OpenAI's weekly-limit checkpoint banner
+     (`Usage, Paused · XX% of weekly limit left` + `Continue` button):
+     - Enabled by default (`auto_continue_usage_pause=True`) so automation never stalls on
+       the 50% milestone checkpoint.
+     - Strictly guarded: Bridge only clicks whitelisted Continue/Resume buttons (never
+       Upgrade/Buy), enforces a remaining-quota safety floor (`min_weekly_limit_pct=5`), and
+       caps automatic continues per run (`max_usage_continues=2`) to prevent infinite loops.
   4. Busy protection: if Skydive is already `running`, refuses duplicate submission by default
      (`busy=True`) unless `stop_if_busy=True` is explicitly requested.
   5. Hard execution budget (`timeout_sec`, default 60s) with `auto_stop_on_timeout=True` by
@@ -39,6 +42,16 @@ def _extract_usage_notice(status_obj: Optional[Dict[str, Any]]) -> Optional[str]
     return None
 
 
+def _extract_weekly_limit_pct(usage_notice: Optional[str]) -> Optional[int]:
+    if not usage_notice:
+        return None
+    m = re.search(r"(\d{1,3})\s*%\s*(?:of\s+weekly\s+limit\s+left|left)", usage_notice, re.I)
+    if not m:
+        return None
+    val = int(m.group(1))
+    return val if 0 <= val <= 100 else None
+
+
 def _is_usage_pause_status(status_obj: Optional[Dict[str, Any]]) -> bool:
     """Detects Skydive's weekly-limit 'Paused ... [Continue]' prompt (works on new & older Bridges)."""
     if not isinstance(status_obj, dict):
@@ -51,7 +64,7 @@ def _is_usage_pause_status(status_obj: Optional[Dict[str, Any]]) -> bool:
     has_continue_btn = (
         isinstance(controls, dict)
         and isinstance(controls.get("Action"), dict)
-        and "continue" in str(controls["Action"].get("name") or "").lower()
+        and str(controls["Action"].get("name") or "").strip().lower() in ("continue", "resume", "继续")
     )
     if has_continue_btn and not has_stop_btn:
         return True
@@ -68,11 +81,13 @@ def run_agent_task(
     poll_ms: int = 500,
     auto_stop_on_timeout: bool = True,
     stop_if_busy: bool = False,
-    auto_continue_usage_pause: bool = False,
+    auto_continue_usage_pause: bool = True,
+    min_weekly_limit_pct: int = 5,
+    max_usage_continues: int = 2,
     reopen_on_complete: bool = False,
     capture_after: bool = False,
 ) -> Dict[str, Any]:
-    """Executes a single bounded text task on Skydive with strict anti-waste guardrails."""
+    """Executes a single bounded text task on Skydive with strict anti-waste & anti-stall guardrails."""
     clean_text = (text or "").strip()
     if not clean_text:
         return {"ok": False, "error": "Task 'text' must be a non-empty instruction."}
@@ -94,7 +109,9 @@ def run_agent_task(
     pre_state = str(pre.get("state") or "unknown")
     leaked_voice_stopped = False
     stopped_prior_task = False
-    usage_pause_continued = False
+    usage_pause_continue_count = 0
+    quota_floor_reached = False
+    last_continue_res: Optional[Dict[str, Any]] = None
 
     # 2. Immediately halt any accidental quota-draining Realtime Listening session
     if pre_state == "voice_listening":
@@ -104,40 +121,11 @@ def run_agent_task(
         pre = client.status(include_tree=False, capture_screenshot=False)
         pre_state = str(pre.get("state") or "unknown")
 
-    # 3. Check for OpenAI's weekly-limit 'Paused ... [Continue]' prompt before dispatching
-    if _is_usage_pause_status(pre):
-        usage_notice = _extract_usage_notice(pre)
-        if not auto_continue_usage_pause:
-            return {
-                "ok": False,
-                "completed": False,
-                "pausedUsagePrompt": True,
-                "state": "paused_usage_prompt",
-                "usageNotice": usage_notice,
-                "workingTitle": pre.get("workingTitle", ""),
-                "error": (
-                    "Skydive is paused on a weekly-limit usage checkpoint ('Continue' button). "
-                    "Click Continue once or retry with auto_continue_usage_pause=True."
-                ),
-            }
-        cont_res = client.continue_prompt()
-        usage_pause_continued = bool(cont_res.get("continued"))
-        time.sleep(0.45)
-        pre = client.status(include_tree=False, capture_screenshot=False)
-        pre_state = str(pre.get("state") or "unknown")
-        if _is_usage_pause_status(pre):
-            return {
-                "ok": False,
-                "completed": False,
-                "pausedUsagePrompt": True,
-                "state": "paused_usage_prompt",
-                "usageNotice": _extract_usage_notice(pre) or usage_notice,
-                "continueResult": cont_res,
-                "error": "Attempted continue_prompt, but Skydive is still showing the usage pause banner.",
-            }
-
-    # 4. Refuse overlapping duplicate submission unless caller explicitly opts into stopping prior run
-    if pre_state == "running":
+    # 3. Refuse overlapping duplicate submission if an active task is truly running
+    #    (Note: a stale `paused_usage_prompt` still exposes `Rest` / Control computer, so we do NOT
+    #     click Continue on an unrelated stale prompt before submitting our new task; instead we
+    #     submit our new task directly and handle any mid-task Continue checkpoint on OUR task.)
+    if pre_state == "running" and not _is_usage_pause_status(pre):
         if not stop_if_busy:
             return {
                 "ok": False,
@@ -153,7 +141,7 @@ def run_agent_task(
         stopped_prior_task = True
         time.sleep(0.35)
 
-    # 5. Dispatch concise text command via native UIA ValuePattern (NEVER opens voice/mic!)
+    # 4. Dispatch concise text command via native UIA ValuePattern (NEVER opens voice/mic!)
     send_res = client.send_text(
         text=clean_text,
         submit=True,
@@ -170,26 +158,52 @@ def run_agent_task(
             "stoppedPriorTask": stopped_prior_task,
         }
 
-    # 6. Wait within strict execution budget; handle usage-pause checkpoint & guaranteed auto-stop on timeout
+    # 5. Wait within strict execution budget; auto-unblock blue 'Continue' usage checkpoints & auto-stop on timeout
     wait_res: Optional[Dict[str, Any]] = None
     auto_stopped = False
     stop_res: Optional[Dict[str, Any]] = None
     paused_usage = False
     interrupted = False
+    merged_timeline = []
 
     try:
-        wait_res = client.wait_idle(timeout_ms=int(timeout_sec * 1000), poll_ms=int(poll_ms))
-        if _is_usage_pause_status(wait_res):
-            if auto_continue_usage_pause:
-                cont_res = client.continue_prompt()
-                if cont_res.get("continued"):
-                    usage_pause_continued = True
-                    remaining_sec = max(5.0, timeout_sec - (time.monotonic() - started_at))
-                    wait_res = client.wait_idle(timeout_ms=int(remaining_sec * 1000), poll_ms=int(poll_ms))
-            if _is_usage_pause_status(wait_res):
-                paused_usage = True
+        while True:
+            remaining_sec = timeout_sec - (time.monotonic() - started_at)
+            if remaining_sec <= 0.5:
+                wait_res = wait_res or {"ok": True, "state": "running", "timedOut": True, "timeline": []}
+                wait_res["timedOut"] = True
+                break
 
-        if not paused_usage and wait_res.get("timedOut") and auto_stop_on_timeout:
+            wait_res = client.wait_idle(timeout_ms=int(remaining_sec * 1000), poll_ms=int(poll_ms))
+            if isinstance(wait_res, dict) and isinstance(wait_res.get("timeline"), list):
+                merged_timeline.extend(wait_res["timeline"])
+
+            if not _is_usage_pause_status(wait_res):
+                break
+
+            notice_now = _extract_usage_notice(wait_res)
+            pct_now = _extract_weekly_limit_pct(notice_now)
+
+            if not auto_continue_usage_pause:
+                paused_usage = True
+                break
+            if pct_now is not None and pct_now < int(min_weekly_limit_pct):
+                paused_usage = True
+                quota_floor_reached = True
+                break
+            if usage_pause_continue_count >= max(0, int(max_usage_continues)):
+                paused_usage = True
+                break
+
+            last_continue_res = client.continue_prompt()
+            if not last_continue_res.get("continued"):
+                paused_usage = True
+                break
+
+            usage_pause_continue_count += 1
+            # Loop back to wait for resumed task completion within remaining budget
+
+        if not paused_usage and isinstance(wait_res, dict) and wait_res.get("timedOut") and auto_stop_on_timeout:
             stop_res = client.stop(hide=False)
             auto_stopped = True
     except BaseException:
@@ -202,7 +216,7 @@ def run_agent_task(
                 pass
         raise
 
-    # 7. Final state & optional visual verification screenshot
+    # 6. Final state & optional visual verification screenshot
     final_status = (
         client.status(include_tree=False, capture_screenshot=True)
         if capture_after
@@ -216,8 +230,9 @@ def run_agent_task(
         or _extract_usage_notice(wait_res)
         or _extract_usage_notice(pre)
     )
+    weekly_limit_pct = _extract_weekly_limit_pct(usage_notice)
 
-    timed_out = bool(not paused_usage and wait_res and wait_res.get("timedOut"))
+    timed_out = bool(not paused_usage and isinstance(wait_res, dict) and wait_res.get("timedOut"))
     total_ms = int(round((time.monotonic() - started_at) * 1000))
     resolved_state = (
         "paused_usage_prompt"
@@ -230,7 +245,10 @@ def run_agent_task(
         "completed": (not timed_out) and (not paused_usage) and (not interrupted),
         "timedOut": timed_out,
         "pausedUsagePrompt": paused_usage,
-        "usagePauseContinued": usage_pause_continued,
+        "usagePauseContinued": usage_pause_continue_count > 0,
+        "usagePauseContinueCount": usage_pause_continue_count,
+        "quotaFloorReached": quota_floor_reached,
+        "weeklyLimitLeftPct": weekly_limit_pct,
         "autoStopped": auto_stopped,
         "leakedVoiceStopped": leaked_voice_stopped,
         "stoppedPriorTask": stopped_prior_task,
@@ -242,11 +260,30 @@ def run_agent_task(
         "workingTitle": final_status.get("workingTitle", "") if isinstance(final_status, dict) else "",
         "usageNotice": usage_notice,
         "screenshotPath": final_status.get("screenshotPath") if isinstance(final_status, dict) else None,
-        "timeline": wait_res.get("timeline", []) if isinstance(wait_res, dict) else [],
+        "timeline": merged_timeline,
     }
+    if last_continue_res is not None:
+        result["continueResult"] = {
+            "continued": last_continue_res.get("continued"),
+            "actionName": last_continue_res.get("actionName"),
+            "method": last_continue_res.get("method"),
+            "stateAfter": last_continue_res.get("state"),
+        }
     if paused_usage:
-        result["error"] = (
-            "Skydive paused on its weekly-limit usage checkpoint ('Continue' button). "
-            "Click Continue once or re-run with auto_continue_usage_pause=True."
-        )
+        if quota_floor_reached:
+            result["error"] = (
+                f"Skydive paused on weekly-limit checkpoint ({weekly_limit_pct}% left < safety floor "
+                f"{min_weekly_limit_pct}%). Refusing automatic Continue."
+            )
+        elif last_continue_res is not None and not last_continue_res.get("continued"):
+            result["error"] = (
+                "Skydive paused on a usage prompt, and automatic continue_prompt did not advance it "
+                f"(method={last_continue_res.get('method')}, error={last_continue_res.get('error')}). "
+                "If running an older SkydiveBridge.exe, restart it via scripts\\start-bridge-uac.ps1."
+            )
+        else:
+            result["error"] = (
+                "Skydive paused on its weekly-limit usage checkpoint ('Continue' button). "
+                "Click Continue once or allow auto_continue_usage_pause=True."
+            )
     return result
