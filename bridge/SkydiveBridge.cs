@@ -800,6 +800,10 @@ namespace Airi.SkydiveBridge
                 {
                     if (!snap.KeyControls.ContainsKey("Reasoning")) snap.KeyControls["Reasoning"] = n;
                 }
+                else if (id == "Action" && !n.Offscreen && n.Width > 0)
+                {
+                    if (!snap.KeyControls.ContainsKey("Action")) snap.KeyControls["Action"] = n;
+                }
                 else if (id == "WorkingTitle" || id == "Title")
                 {
                     if (!string.IsNullOrEmpty(nm)) snap.WorkingTitle = nm;
@@ -841,6 +845,12 @@ namespace Airi.SkydiveBridge
             {
                 snap.State = "editing";
             }
+            else if (IsUsageNoticeTitle(snap.WorkingTitle) ||
+                     (snap.KeyControls.ContainsKey("Action") && !snap.KeyControls["Action"].Offscreen && snap.KeyControls["Action"].Width > 0 &&
+                      snap.KeyControls["Action"].Name.IndexOf("Continue", StringComparison.OrdinalIgnoreCase) >= 0))
+            {
+                snap.State = "paused_usage_prompt";
+            }
             else if (!string.IsNullOrEmpty(snap.WorkingTitle))
             {
                 snap.State = "running";
@@ -851,6 +861,15 @@ namespace Airi.SkydiveBridge
             }
 
             return snap;
+        }
+
+        private static bool IsUsageNoticeTitle(string title)
+        {
+            if (string.IsNullOrEmpty(title)) return false;
+            return title.IndexOf("Usage,", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   title.IndexOf("weekly limit", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   (title.IndexOf("Paused", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                    title.IndexOf("limit", StringComparison.OrdinalIgnoreCase) >= 0);
         }
 
         public string CapturePillScreenshot(SkydiveSnapshot snap)
@@ -1231,6 +1250,40 @@ namespace Airi.SkydiveBridge
             return res;
         }
 
+        public Dictionary<string, object> ContinuePrompt()
+        {
+            SkydiveSnapshot snap = Inspect();
+            if (snap.SkydivePid == 0)
+            {
+                return ErrorResult("Skydive is not running.");
+            }
+            if (!snap.KeyControls.ContainsKey("Action"))
+            {
+                var noBtn = BuildStatusDict(snap, false, false);
+                noBtn["continued"] = false;
+                noBtn["method"] = "no_action_button";
+                return noBtn;
+            }
+
+            UiNodeInfo actionBtn = snap.KeyControls["Action"];
+            string actionName = actionBtn.Name ?? "";
+            string method = "none";
+            bool acted = TryInvokeOrClick(actionBtn, out method);
+
+            for (int i = 0; i < 10; i++)
+            {
+                Thread.Sleep(180);
+                snap = Inspect();
+                if (snap.State != "paused_usage_prompt") break;
+            }
+
+            var res = BuildStatusDict(snap, false, false);
+            res["continued"] = acted;
+            res["actionName"] = actionName;
+            res["method"] = method;
+            return res;
+        }
+
         public Dictionary<string, object> WaitUntilIdle(int timeoutMs, int pollMs)
         {
             if (timeoutMs < 500) timeoutMs = 500;
@@ -1467,6 +1520,8 @@ namespace Airi.SkydiveBridge
                     bool hide = req.ContainsKey("hide") && Convert.ToBoolean(req["hide"]);
                     return ctrl.StopTask(hide);
                 }
+                case "continue_prompt":
+                    return ctrl.ContinuePrompt();
                 case "wait_idle":
                 {
                     int timeoutMs = req.ContainsKey("timeoutMs") ? Convert.ToInt32(req["timeoutMs"]) : 120000;

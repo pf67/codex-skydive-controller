@@ -183,6 +183,58 @@ class TestAgentTaskRunner(unittest.TestCase):
         fake.stop.assert_called_once_with(hide=False)
         fake.send_text.assert_called_once()
 
+    def test_run_task_detects_paused_usage_prompt_without_timeout(self) -> None:
+        fake = MagicMock()
+        fake.status.return_value = {"ok": True, "bridgeRunning": True, "state": "idle"}
+        fake.send_text.return_value = {"ok": True, "state": "running", "inputMethod": "uia_value_pattern", "submitMethod": "enter"}
+        fake.wait_idle.return_value = {
+            "ok": True,
+            "state": "paused_usage_prompt",
+            "timedOut": False,
+            "workingTitle": "Usage, Paused · 48% of weekly limit left, Resets Sat 10:29 PM",
+            "controls": {"Action": {"name": "Continue"}},
+            "timeline": [{"elapsedMs": 2200, "state": "paused_usage_prompt", "workingTitle": "Usage, Paused · 48% of weekly limit left"}],
+        }
+
+        res = task_runner.run_agent_task(fake, text="打开记事本", timeout_sec=30)
+        self.assertFalse(res["ok"])
+        self.assertTrue(res["pausedUsagePrompt"])
+        self.assertFalse(res["timedOut"])
+        self.assertFalse(res["autoStopped"])
+        self.assertEqual(res["finalState"], "paused_usage_prompt")
+        self.assertIn("48% of weekly limit left", res["usageNotice"])
+        fake.continue_prompt.assert_not_called()
+        fake.stop.assert_not_called()
+
+    def test_run_task_auto_continues_usage_pause_when_opted_in(self) -> None:
+        fake = MagicMock()
+        fake.status.return_value = {"ok": True, "bridgeRunning": True, "state": "idle"}
+        fake.send_text.return_value = {"ok": True, "state": "running", "inputMethod": "uia_value_pattern", "submitMethod": "enter"}
+        fake.wait_idle.side_effect = [
+            {
+                "ok": True,
+                "state": "paused_usage_prompt",
+                "timedOut": False,
+                "workingTitle": "Usage, Paused · 48% of weekly limit left",
+                "controls": {"Action": {"name": "Continue"}},
+            },
+            {
+                "ok": True,
+                "state": "idle",
+                "timedOut": False,
+                "workingTitle": "",
+                "timeline": [{"elapsedMs": 5200, "state": "idle", "workingTitle": ""}],
+            },
+        ]
+        fake.continue_prompt.return_value = {"ok": True, "continued": True, "state": "running"}
+
+        res = task_runner.run_agent_task(fake, text="打开记事本", timeout_sec=30, auto_continue_usage_pause=True)
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["completed"])
+        self.assertTrue(res["usagePauseContinued"])
+        self.assertFalse(res["pausedUsagePrompt"])
+        fake.continue_prompt.assert_called_once()
+
 
 class TestCliAndMcp(unittest.TestCase):
     def test_cli_list_audio_includes_local_stt(self) -> None:

@@ -249,6 +249,9 @@ class SkydiveBridgeClient:
     def stop(self, hide: bool = False) -> Dict[str, Any]:
         return self._call_raw({"command": "stop", "hide": bool(hide)})
 
+    def continue_prompt(self) -> Dict[str, Any]:
+        return self._call_raw({"command": "continue_prompt"})
+
     def wait_idle(self, timeout_ms: int = 120000, poll_ms: int = 500) -> Dict[str, Any]:
         return self._call_raw({"command": "wait_idle", "timeoutMs": int(timeout_ms), "pollMs": int(poll_ms)})
 

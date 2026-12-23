@@ -49,6 +49,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp_run.add_argument("--poll-ms", type=int, default=500, help="Status poll interval in ms (default: 500)")
     sp_run.add_argument("--no-auto-stop", action="store_true", help="Do NOT auto-click Stop Skydive if timeout is reached (not recommended)")
     sp_run.add_argument("--stop-if-busy", action="store_true", help="Stop an existing running task before submitting the new one")
+    sp_run.add_argument(
+        "--auto-continue-usage-pause",
+        action="store_true",
+        help="Explicit opt-in: click Skydive's 'Continue' button if paused on a weekly-limit usage checkpoint",
+    )
     sp_run.add_argument("--reopen-on-complete", action="store_true", help="Submit with Ctrl+Enter to reopen on completion")
     sp_run.add_argument("--capture-after", action="store_true", help="Capture final top-pill verification screenshot after completion")
 
@@ -119,6 +124,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp_stop = sub.add_parser("stop", help="Stop active Skydive task / Listening session immediately")
     sp_stop.add_argument("--hide", action="store_true", help="Also hide the Skydive composer")
 
+    sub.add_parser("continue-prompt", help="Click Skydive's 'Continue' button when paused on a weekly-limit usage checkpoint")
+
     sp_wait = sub.add_parser("wait", help="Poll Skydive until idle/completed or timeout")
     sp_wait.add_argument("--timeout-sec", type=float, default=120.0)
     sp_wait.add_argument("--poll-ms", type=int, default=500)
@@ -150,6 +157,7 @@ def main(argv: list[str] | None = None) -> int:
                     poll_ms=args.poll_ms,
                     auto_stop_on_timeout=not args.no_auto_stop,
                     stop_if_busy=args.stop_if_busy,
+                    auto_continue_usage_pause=args.auto_continue_usage_pause,
                     reopen_on_complete=args.reopen_on_complete,
                     capture_after=args.capture_after,
                 )
@@ -220,6 +228,8 @@ def main(argv: list[str] | None = None) -> int:
             return _emit(res)
         if args.cmd == "stop":
             return _emit(client.stop(hide=args.hide))
+        if args.cmd == "continue-prompt":
+            return _emit(client.continue_prompt())
         if args.cmd == "wait":
             return _emit(client.wait_idle(timeout_ms=int(args.timeout_sec * 1000), poll_ms=args.poll_ms))
         if args.cmd == "bridge-stop":
