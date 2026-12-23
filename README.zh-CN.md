@@ -6,6 +6,12 @@
 
 ---
 
+![实机演示：普通权限 Agent 调用官方 Windows Skydive 操作计算器并在 7.4 秒内只读回传 SQLite 核验结果 448](./assets/demo.gif)
+
+*Windows 11 无剪辑实拍：普通权限终端调用 `run-task --return-reply` → 原生 UIA `ValuePattern` 注入官方 `Skydive.exe` → Skydive 自动点击计算器算出 `311 + 137 = 448` → 只读读取 `primary.sqlite3` 返回核验后的 `replyText: "448"` 并确认回到 `finalState: "idle"`（全程耗时 **7.4 秒**、零挂麦扣费）。*
+
+---
+
 ### 一句话让 Agent 自动安装
 
 把下面这句直接发给 Windows 上的 **Antigravity / Claude Code / Codex / Cursor**：

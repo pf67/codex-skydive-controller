@@ -6,6 +6,12 @@
 
 ---
 
+![Live Demo: Normal-privilege Agent CLI -> Official Windows Skydive -> Calculator 311 + 137 = 448 -> Read-Only SQLite Verified Reply in 7.4s](./assets/demo.gif)
+
+*Unedited Windows 11 capture: normal-privilege agent dispatches `run-task --return-reply` → official `Skydive.exe` injects via UIA `ValuePattern` and clicks Windows Calculator (`311 + 137 = 448`) → read-only `primary.sqlite3` returns verified `replyText: "448"` and `finalState: "idle"` (0 quota burn) in **7.4 seconds**.*
+
+---
+
 ### One-Prompt Agent Install
 
 Paste this into **Antigravity, Claude Code, Codex, or Cursor** on Windows:
